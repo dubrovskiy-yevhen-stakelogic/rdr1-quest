@@ -701,6 +701,13 @@ inline std::string report() {
         std::vector<std::string> names;std::vector<std::uint64_t> hashes;std::vector<unsigned> families;
         try{std::lock_guard lock(registry.m);names=registry.names;hashes.assign(registry.nameHash.begin(),registry.nameHash.begin()+std::min<std::size_t>(names.size(),nameCapacity));
             for(std::size_t i=0;i<names.size()&&i<nameCapacity;++i)families.push_back(registry.nameFamily[i]);}catch(...){}
+        // Do not lose a rare character receiver below the top-24 cutoff. Counts
+        // only come from already instrumented baseline windows (ablate=count).
+        std::uint64_t characterReceiverDraws{};
+        for(std::size_t i=1;i<names.size()&&i<nameCapacity;++i)
+            if(names[i]=="PSCharacterShadowBlendRDR2"||names[i]=="PSCharacterShadowBlendAlphaRDR2")
+                characterReceiverDraws+=u(techniques.fsDraws[i]);
+        o<<",\"characterReceiverDraws\":"<<characterReceiverDraws;
         const auto list=[&](const char* key,const std::array<Counter,nameCapacity>& draws,const std::array<Counter,nameCapacity>& tris,bool byTris,unsigned top){
             std::vector<unsigned> idx;for(unsigned i=1;i<names.size()&&i<nameCapacity;++i)if(u(draws[i]))idx.push_back(i);
             std::sort(idx.begin(),idx.end(),[&](unsigned a,unsigned b){return byTris?u(tris[a])>u(tris[b]):u(draws[a])>u(draws[b]);});

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.1
+
+### VR menu and HUD
+
+- The VR menu shows up to 11 rows with a red selection bar, aligned values,
+  a row counter and a sunset landscape across the top.
+- The HUD now scales to fit smaller render targets so its edges stay visible.
+- The welcome panel uses Roboto Medium and shows the full GitHub link on one line.
+
+### Comfort and performance
+
+- Smooth turning uses steadier camera steps during sustained stick input.
+  This reduces uneven rotation in busy areas such as Armadillo.
+- Foveation temporarily increases during turns when supported.
+- Staggered sun shadows keep updating when the closest cascade becomes active.
+- Turning lamp shadows off no longer leaves visibility requests waiting.
+
+### Shadows and hands
+
+- Reduced flickering self-shadows on moving characters while keeping their
+  shadows on the ground. The adjustment also affects animated animals.
+- Added an optional BALANCED setting under GRAPHICS > CASCADE CULL.
+  It updates nearby shadows more often at the expense of distant ones and
+  can increase the number of objects drawn. The default stays at X2.
+- Fixed the holding hand's thumb pose and preserved item state when
+  transferring an item between hands.
+
 ## 0.3.0
 
 ### Physical interaction
@@ -235,5 +262,4 @@
 - In HORSE VIEW THIRD PERSON the holsters and a held gun follow your controllers
   near the camera, not John.
 
-If you find other problems, please report them to the developer on the Discord
-server: https://discord.gg/rFUacmVfW
+Please report other issues on the [project page](https://github.com/dubrovskiy-yevhen-stakelogic/rdr1-quest).

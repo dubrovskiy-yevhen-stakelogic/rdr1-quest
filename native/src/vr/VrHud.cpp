@@ -31,22 +31,24 @@ constexpr std::uint32_t ammoW=256,ammoH=64; // AMMO ON GUN strip, RGBA8 = 65536 
 // ---- properties (XR thread every 64 frames, render thread once at bind) ----
 struct Props {
     std::atomic<int> scale{50},every{1},alpha{0},deg{0},dist{140},down{10},follow{1},gaze{1},maxAge{400},dump{0},forceMode{0},wristAlpha{200},wristArm{1},wristFace{1},wristTilt{70},wristFacing{1},subtitles{1},subDown{20};
-    std::array<std::atomic<int>,4> subBand{}; // SUBTITLES band x0,y0,x1,y1 per mille of the HUD image
+    std::array<std::atomic<int>,4> subBand{}; // SUBTITLES band x0,y0,x1,y1 per mille of the Flash area
     std::array<std::atomic<int>,4> radar{};std::array<std::atomic<int>,3> wrist{};
     std::array<std::atomic<int>,8> mapfix{}; // Source x0,y0,x1,y1 + destination x0,y0,x1,y1 per mille; mapfix[0] < 0 = off
-    // PANEL: every Flash movie (help box, subtitles, objectives, prompts, ammo) is drawn 1:1 into the top-left 1374x720
-    // (sm_GlobalWidth/Height) of the 1680x1760 HUD target (grcDevice::SetWindowFullRes), only the radar uses the whole target. The head
-    // panel shows that Flash area (flash = w,h per mille of the image, 0 = whole image) and the radar as its own square quad on the panel
-    // (radarpanel = left, bottom, size in per mille of the panel HEIGHT).
+    // PANEL: every Flash movie (help box, subtitles, objectives, prompts, ammo) is drawn into the top-left sm_GlobalWidth x
+    // sm_GlobalHeight (1374x720) pixels of the HUD target (grcDevice::SetWindowFullRes; FLASH FIT scales it down on a smaller target),
+    // only the radar uses the whole target. The head panel shows that Flash area (Source::flash; flash = w,h per mille of the image
+    // overrides it, 0..99 = whole image) and the radar as its own square quad on the panel (radarpanel = left, bottom, size in per mille
+    // of the panel HEIGHT).
     std::array<std::atomic<int>,2> flash{};std::array<std::atomic<int>,3> radarPanel{};
-    // AMMO ON GUN: along, across, lift, width (mm) of the strip beside the barrel; crop = stock ammo element rect (per mille, -1 = digits)
+    // AMMO ON GUN: along, across, lift, width (mm) of the strip beside the barrel; crop = stock ammo element rect (per mille of the Flash
+    // area, -1 = digits)
     std::array<std::atomic<int>,4> ammoPlace{},ammoCrop{};std::atomic<int> ammoTilt{50},ammoFace{1};
     Props(){radar[0]=10;radar[1]=660;radar[2]=350;radar[3]=990;wrist[0]=130;wrist[1]=-15;wrist[2]=100;
         for(auto& m:mapfix)m=-1;
         ammoPlace[0]=20;ammoPlace[1]=40;ammoPlace[2]=25;ammoPlace[3]=50; // default place of the ammo strip
         for(auto& a:ammoCrop)a=-1;
-        flash[0]=818;flash[1]=409;radarPanel[0]=50;radarPanel[1]=50;radarPanel[2]=340;
-        subBand[0]=0;subBand[1]=250;subBand[2]=818;subBand[3]=409;}
+        flash[0]=-1;flash[1]=-1;radarPanel[0]=50;radarPanel[1]=50;radarPanel[2]=340;
+        subBand[0]=0;subBand[1]=611;subBand[2]=1000;subBand[3]=1000;}
 };
 Props props;
 bool readProp(const char* name,char* out,std::size_t size) noexcept {
@@ -84,20 +86,20 @@ void readProps() noexcept {
      if(m[0].load()<0||m[2].load()<=m[0].load()+5||m[3].load()<=m[1].load()+5||m[6].load()<=m[4].load()+5||m[7].load()<=m[5].load()+5)
          for(auto& x:props.mapfix)x.store(-1,std::memory_order_relaxed);}
     propInt("debug.rdrvr.vr.hud.dump",props.dump,0,1000000000,0);
-    propList<2>("debug.rdrvr.vr.hud.flash",props.flash,{818,409},0,1000);
+    propList<2>("debug.rdrvr.vr.hud.flash",props.flash,{-1,-1},-1,1000); // -1 = the Flash area of the captured frame
     propList<3>("debug.rdrvr.vr.hud.radarpanel",props.radarPanel,{50,50,340},0,1000);
     propInt("debug.rdrvr.vr.hud.mode",props.forceMode,0,2,0);
     propInt("debug.rdrvr.vr.hud.wristalpha",props.wristAlpha,100,400,200);
     propInt("debug.rdrvr.vr.hud.wristarm",props.wristArm,0,1,1);
     propInt("debug.rdrvr.vr.hud.wristface",props.wristFace,0,1,1);
     propInt("debug.rdrvr.vr.hud.subtitles",props.subtitles,0,1,1);propInt("debug.rdrvr.vr.hud.subdown",props.subDown,-30,60,20);
-    propList<4>("debug.rdrvr.vr.hud.subband",props.subBand,{0,250,818,409},0,1000);
+    propList<4>("debug.rdrvr.vr.hud.subband",props.subBand,{0,611,1000,1000},0,1000);
     if(props.subBand[2].load()<=props.subBand[0].load()+20||props.subBand[3].load()<=props.subBand[1].load()+10){
-        props.subBand[0]=0;props.subBand[1]=250;props.subBand[2]=818;props.subBand[3]=409;}
+        props.subBand[0]=0;props.subBand[1]=611;props.subBand[2]=1000;props.subBand[3]=1000;}
     propInt("debug.rdrvr.vr.hud.wristtilt",props.wristTilt,0,100,70);propInt("debug.rdrvr.vr.hud.wristfacing",props.wristFacing,0,2,1);
     propList<4>("debug.rdrvr.vr.hud.ammo",props.ammoPlace,{50,45,0,60},-300,300);
     if(props.ammoPlace[3].load()<20)props.ammoPlace[3]=60;
-    propList<4>("debug.rdrvr.vr.hud.ammocrop",props.ammoCrop,{12,259,107,293},-1,1000); // the stock ammo counter
+    propList<4>("debug.rdrvr.vr.hud.ammocrop",props.ammoCrop,{15,633,131,716},-1,1000); // the stock ammo counter
     {const auto& a=props.ammoCrop;
      if(a[0].load()<0||a[2].load()<=a[0].load()+5||a[3].load()<=a[1].load()+5)for(auto& x:props.ammoCrop)x.store(-1,std::memory_order_relaxed);}
     propInt("debug.rdrvr.vr.hud.ammotilt",props.ammoTilt,0,100,50);propInt("debug.rdrvr.vr.hud.ammoface",props.ammoFace,0,1,1);
@@ -110,7 +112,7 @@ struct Stats {
         alphaReadFailures{},submitCpuNs{},submitCalls{},clearAlphaDropped{},clearAlphaTaken{},mapLayers{},dumps{},dumpFailures{},wristOnArm{},subtitleFrames{},subtitleLayers{},
         ammoLayers{},ammoHidden{},ammoUploads{};
     std::array<std::atomic<std::uint64_t>,unsigned(Skip::Count)> skips{};
-    std::atomic<std::uint64_t> lastPublishedNs{},lastFrame{},lastLayout{},lastSourceW{},lastSourceH{},lastFormat{},ringW{},ringH{},swapW{},swapH{},swapFormat{};
+    std::atomic<std::uint64_t> lastPublishedNs{},lastFrame{},lastLayout{},lastSourceW{},lastSourceH{},lastFlashW{},lastFlashH{},lastFormat{},ringW{},ringH{},swapW{},swapH{},swapFormat{};
     std::atomic<std::int64_t> radar[4]{};
     std::atomic<const char*> lastError{""},lastSkip{""};
     std::atomic<int> errors{};
@@ -133,6 +135,7 @@ struct Slot {
     VkCommandBuffer produce{};VkFence produceFence{};bool produceSubmitted{};
     VkCommandBuffer consume{};VkFence consumeFence{};bool reading{};
     std::uint64_t sequence{},frame{},publishedNs{};bool subtitles{};
+    std::uint32_t flashW{},flashH{}; // Flash area of this copy in ring pixels (0 = unknown)
 };
 struct Shared {
     std::mutex mutex;
@@ -510,6 +513,7 @@ bool wanted(std::uint64_t renderFrameId) noexcept {
 void begun(const Source& s) noexcept {
     producer.active=s;producer.armed=true;stats.begun.fetch_add(1,std::memory_order_relaxed);
     stats.lastSourceW.store(s.extent.width,std::memory_order_relaxed);stats.lastSourceH.store(s.extent.height,std::memory_order_relaxed);
+    stats.lastFlashW.store(s.flash.width,std::memory_order_relaxed);stats.lastFlashH.store(s.flash.height,std::memory_order_relaxed);
     stats.lastFormat.store(std::uint64_t(s.format),std::memory_order_relaxed);
 }
 bool active() noexcept {return producer.armed;}
@@ -587,6 +591,10 @@ void submitted(VkQueue queue,std::uint32_t count,const VkSubmitInfo* submits,VkR
     // The caller is inside the game's vkQueueSubmit hook on this queue: queue external synchronization is already held.
     if(vkQueueSubmit(queue,1,&si,slot.produceFence)!=VK_SUCCESS){slot.produceSubmitted=false;if(dump.slot==pick)dump.slot=-1;fail("PRODUCE_SUBMIT");return;}
     slot.produceSubmitted=true;slot.sequence=++shared.sequence;slot.frame=s.frame;slot.publishedNs=nowNs();slot.subtitles=s.subtitles;
+    slot.flashW=slot.flashH=0;
+    if(s.flash.width>=16&&s.flash.height>=16&&s.flash.width<=s.extent.width&&s.flash.height<=s.extent.height){
+        slot.flashW=std::clamp<std::uint32_t>(std::uint32_t(std::lround(double(s.flash.width)*ext.width/s.extent.width)),1u,ext.width);
+        slot.flashH=std::clamp<std::uint32_t>(std::uint32_t(std::lround(double(s.flash.height)*ext.height/s.extent.height)),1u,ext.height);}
     if(s.subtitles)stats.subtitleFrames.fetch_add(1,std::memory_order_relaxed);
     stats.published.fetch_add(1,std::memory_order_relaxed);stats.lastPublishedNs.store(slot.publishedNs,std::memory_order_relaxed);
     stats.lastFrame.store(s.frame,std::memory_order_relaxed);
@@ -692,13 +700,21 @@ bool xrFrame(XrSession session,VkQueue queue,std::uint32_t queueFamily,XrSpace l
             }
             const bool subs=s.subtitles;
             if(subs)mapfix=false;
-            // AMMO ON GUN, crop source (debug.rdrvr.vr.hud.ammocrop): the stock ammo element is cut out of the head image and scaled into
-            // the ammo strip; else the strip gets the clip / pool digits after the blits
+            // FLASH AREA (top-left faW x faH ring pixels): the copied frame's Source::flash; unknown = the 1374x720 Flash area of a
+            // 1680x1760 target (818 x 409 per mille). debug.rdrvr.vr.hud.flash w,h >= 100 per mille of the image overrides it.
+            auto pxa=[](int pm,std::int32_t size){return std::int32_t(std::clamp<long>(std::lround(double(pm)*double(size)/1000.0),0,long(size)));};
+            const int fw=props.flash[0].load(std::memory_order_relaxed),fh=props.flash[1].load(std::memory_order_relaxed);
+            const bool flashOverride=fw>=100&&fh>=100;
+            std::int32_t faW=std::min(std::int32_t(s.flashW),W),faH=std::min(std::int32_t(s.flashH),H);
+            if(flashOverride){faW=pxa(fw,W);faH=pxa(fh,H);}
+            else if(faW<16||faH<16){faW=pxa(818,W);faH=pxa(409,H);}
+            faW=std::clamp<std::int32_t>(faW,16,W);faH=std::clamp<std::int32_t>(faH,16,H);
+            // AMMO ON GUN, crop source (debug.rdrvr.vr.hud.ammocrop, per mille of the Flash area): the stock ammo element is cut out of the
+            // head image and scaled into the ammo strip; else the strip gets the clip / pool digits after the blits
             const bool ammoOn=ammoWanted(m)&&!subs;std::array<std::int32_t,4> ac{};
             bool ammoCrop=ammoOn&&props.ammoCrop[0].load(std::memory_order_relaxed)>=0;
             if(ammoCrop){
-                auto px=[](int pm,std::int32_t size){return std::int32_t(std::clamp<long>(std::lround(double(pm)*double(size)/1000.0),0,long(size)));};
-                ac={px(props.ammoCrop[0].load(),W),px(props.ammoCrop[1].load(),H),px(props.ammoCrop[2].load(),W),px(props.ammoCrop[3].load(),H)};
+                ac={pxa(props.ammoCrop[0].load(),faW),pxa(props.ammoCrop[1].load(),faH),pxa(props.ammoCrop[2].load(),faW),pxa(props.ammoCrop[3].load(),faH)};
                 ammoCrop=ac[2]-ac[0]>=4&&ac[3]-ac[1]>=4;
             }
             consumer.ammoDrawn=false;
@@ -707,17 +723,15 @@ bool xrFrame(XrSession session,VkQueue queue,std::uint32_t queueFamily,XrSpace l
             if(mapfix)holes.push_back(ms);
             if(ammoCrop)holes.push_back(ac);
             // PANEL: the head image is the Flash area only; the radar goes into the square [W, W+S) in HEAD and HAND
-            const int fw=props.flash[0].load(std::memory_order_relaxed),fh=props.flash[1].load(std::memory_order_relaxed);
-            const bool panel=fw>=100&&fh>=100&&!mapfix&&!subs;
-            if(subs){ // SUBTITLES: only the band, 1:1 into the top-left of the swapchain (the head quad shows that rect)
-                auto px=[](int pm,std::int32_t size){return std::int32_t(std::clamp<long>(std::lround(double(pm)*double(size)/1000.0),0,long(size)));};
-                std::int32_t b0=px(props.subBand[0].load(),W),b1=px(props.subBand[1].load(),H),b2=px(props.subBand[2].load(),W),b3=px(props.subBand[3].load(),H);
+            const bool panel=(flashOverride||(fw<0&&fh<0))&&!mapfix&&!subs;
+            if(subs){ // SUBTITLES: only the band (per mille of the Flash area), 1:1 into the top-left of the swapchain (the head quad shows that rect)
+                std::int32_t b0=pxa(props.subBand[0].load(),faW),b1=pxa(props.subBand[1].load(),faH),b2=pxa(props.subBand[2].load(),faW),b3=pxa(props.subBand[3].load(),faH);
                 if(b2-b0<16||b3-b1<8){b0=0;b1=0;b2=W;b3=H;}
                 addBlit(head,b0,b1,b2,b3,0,0,b2-b0,b3-b1);
                 consumer.panelW=std::uint32_t(b2-b0);consumer.panelH=std::uint32_t(b3-b1);consumer.panelRadar=false;
             }
             else if(panel){
-                const std::int32_t pw=std::clamp<std::int32_t>(std::int32_t(std::lround(double(fw)*W/1000.0)),16,W),ph=std::clamp<std::int32_t>(std::int32_t(std::lround(double(fh)*H/1000.0)),16,H);
+                const std::int32_t pw=faW,ph=faH;
                 consumer.panelW=std::uint32_t(pw);consumer.panelH=std::uint32_t(ph);
                 holes.clear();
                 // radar rect pixels inside the Flash area would show twice: cut them (normally the radar lies below the Flash area)
@@ -1033,7 +1047,7 @@ std::string report() {
      <<",\"pendingMissed\":"<<stats.pendingMissed.load()<<",\"consumed\":"<<stats.consumed.load()<<",\"headLayers\":"<<stats.headLayers.load()
      <<",\"wristLayers\":"<<stats.wristLayers.load()<<",\"gazeHidden\":"<<stats.gazeHidden.load()<<",\"staleHidden\":"<<stats.staleHidden.load()
      <<",\"noGrip\":"<<stats.noGrip.load()<<",\"xrFrames\":"<<stats.xrFrames.load()
-     <<",\"source\":{\"w\":"<<stats.lastSourceW.load()<<",\"h\":"<<stats.lastSourceH.load()<<",\"format\":"<<stats.lastFormat.load()<<",\"layout\":"<<stats.lastLayout.load()<<'}'
+     <<",\"source\":{\"w\":"<<stats.lastSourceW.load()<<",\"h\":"<<stats.lastSourceH.load()<<",\"flash\":["<<stats.lastFlashW.load()<<','<<stats.lastFlashH.load()<<"],\"format\":"<<stats.lastFormat.load()<<",\"layout\":"<<stats.lastLayout.load()<<'}'
      <<",\"rect\":{\"w\":"<<stats.ringW.load()<<",\"h\":"<<stats.ringH.load()<<",\"scale\":"<<props.scale.load()<<'}'
      <<",\"radarRect\":["<<stats.radar[0].load()<<','<<stats.radar[1].load()<<','<<stats.radar[2].load()<<','<<stats.radar[3].load()<<']'
      <<",\"radarPermille\":["<<props.radar[0].load()<<','<<props.radar[1].load()<<','<<props.radar[2].load()<<','<<props.radar[3].load()<<']'

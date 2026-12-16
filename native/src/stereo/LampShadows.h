@@ -33,8 +33,17 @@
 //    slot (@0x2a4b030..0x2a4b074): cap 0 = no shadowed points, spots are never capped. Written from the render-thread
 //    DrawCubeShadowMaps wrapper with compare-and-restore (applyCap, as applyCull); read by the next frame's Prepare.
 //  * OFF also zeroes slot +0x40 inside the exact RenderIntoCubeShadowMap before the native call (spots, or a suspended cap):
-//    the native loop skips the slot and the receivers find no map (CCubeShadowMap::GetShadowIndex(light id) scans +0x40,
-//    @0x294c8a4), exactly what DrawCubeShadowMaps itself does for an empty caster list.
+//    the native loop skips the slot (no DrawShadow, no VSDCT pass). The ids go back right after the native call, because
+//    every slot with +0x40 != 0 at Prepare time carries an issued cube visibility request: Prepare's slot loop
+//    (@0x2a529b4..0x2a529a0) calls GetCullViewport (returns +0x40 != 0, @0x294d5e8/0x294d658) and then
+//    renVisibilityListMgr::PrepareVisibilityList(sagWorld::smInstance+0x1c8f8, req, slot) (flag 0x40 @0x2abc7c0). The only
+//    consumer is DrawCubeShadowMaps' loop after RenderIntoCubeShadowMap (@0x2a54350: ldr x8,[x19,#0x90]; ldr w8,[x8,x23];
+//    cbz -> WaitForVisibilityList(slot) @0x2a54368, which sets 0x10000 @0x2abd0e8/0x2abd11c/0x2abd294/0x2abd2d0); a request
+//    with 0x40 and without 0x10000 makes the next ResetVisibilityRequests call diagTerminate (@0x2abcd90..0x2abcda0). The
+//    ids are cleared again after the native DrawCubeShadowMaps returns (the point where it clears a slot whose caster list
+//    is empty, @0x2a54384), so the receivers find no map (CCubeShadowMap::GetShadowIndex(light id) scans +0x40, @0x294c8a4).
+//    Presets 1..4 and the stagger skip never write +0x40: the stagger skips DrawShadow only, the cap acts in SelectShadows
+//    (@0x2a52830) before the same frame's Prepare loop, cull and cascade change caster lists / +0xa0 only.
 //  * presets 4 1/3 CAP 2 (preset 3 + cap 2), 5 OFF (preset 3 + cap 0 + slot clear); debug.rdrvr.lampcap 0..3 (0 native =
 //    kill switch, 1 cap 2, 2 cap 1, 3 OFF) beats the row; signature _ls<cap><update><cascade><cull> (cap digit only when != 0).
 #include "ShadowTimeline.h"
@@ -108,6 +117,12 @@ inline constexpr std::array<unsigned char,16> prepareReaderFingerprint{
 #include "gamecode/LampShadows_2a52764_16_8d.inc"
 }; // ldr q0,q1,q2,[x0,#0x1fa0/b0/c0]; ldr w10,[x0,#0x1fd0]
 inline constexpr std::array<unsigned char,12> selectCapFingerprint{106,30,64,185,159,3,10,107,202,254,255,84};               // ldr w10,[x19,#0x1c]; cmp w28,w10; b.ge
+// OFF slot clear: DrawCubeShadowMaps' visibility wait loop and the request table it consumes (see the header)
+inline constexpr std::uintptr_t waitLoopOffset=0x2a54350;
+inline constexpr std::array<unsigned char,12> waitLoopFingerprint{104,74,64,249,8,105,119,184,40,255,255,52}; // ldr x8,[x19,#0x90]; ldr w8,[x8,x23]; cbz w8
+inline constexpr std::uintptr_t worldOffset=0x4e8a5f58,worldGotOffset=0x2e015d0;                   // sagWorld::smInstance
+inline constexpr std::uintptr_t visMgrField=0x1c8f8,requestsField=0x8,requestStride=0x730,requestFlagsField=0xc0;
+inline constexpr std::uint32_t requestIssued=0x40,requestConsumed=0x10000;
 
 // ---- levers / presets ----
 inline constexpr unsigned presetCount=6,updateLevels=3,cullLevels=3;
@@ -245,6 +260,7 @@ struct Config { // absolute addresses, written once before the GOT slots go live
     std::uintptr_t numUseCascade{},cubeThreshold{},lightingMgr{},resMgr{},lightsMgr{},currentViewport{};
     bool cascadeOk{},cullOk{},lightsOk{};
     std::uintptr_t renderer{};bool capOk{}; // &sagRenderer::sm_Instance, POINT SHADOW CAP proven (GOT + Prepare/SelectShadows code)
+    bool offOk{};std::uintptr_t world{};    // OFF slot clear proven (wait loop code); &sagWorld::smInstance (request readout, 0 = unproven)
 };
 inline Config config;
 inline std::atomic<const char*> capFingerprint{"unconfigured"}; // "ok", "got", "prepareCode", "selectCode"
@@ -314,12 +330,17 @@ struct Stats {
     std::atomic<int> capMismatchWord{-1};std::atomic<std::uint32_t> capMismatchValue{};
     std::atomic<int> capLastFail{};  // Last applyCap: 0 ok (or capOk false), 1 no renderer, 3 SelectionParams mismatch
     std::atomic<std::uint64_t> offFrames{},offClears{},offRefused{};std::atomic<bool> offEffective{};
+    // OFF: ids put back after RenderIntoCubeShadowMap / cleared again after DrawCubeShadowMaps; cube requests still issued
+    // and unconsumed after DrawCubeShadowMaps (each one would end in diagTerminate at the next ResetVisibilityRequests)
+    std::atomic<std::uint64_t> offRestores{},offRestoreMisses{},offReclears{},offPendingChecks{},offPending{};
     std::array<std::atomic<std::uint64_t>,capLevels> capFrames{},capShadowedSum{},capFacesDrawn{},capRicUsSum{}; // by capDigit()
 };
 inline Stats stats;
 inline Planner planner;                         // render thread only
 inline std::array<SlotView,slotCount> views{};  // render thread only (this frame's slots)
 inline std::uint64_t lastRenderIntoScene{};     // render thread only
+inline std::uintptr_t offCube{};                // render thread only: cube whose slots OFF cleared inside this DrawCubeShadowMaps
+inline std::array<std::uint32_t,slotCount> offIds{}; // render thread only: those ids by slot
 inline std::array<std::uint32_t,slotCount> timelineIds{}; // render thread only: lamp ids of the last rendered frame (report timeline)
 inline bool lastPoseValid{};inline float lastPose[3]{};
 inline std::uint32_t cullLastWritten=cubeThresholdNativeBits; // render thread only
@@ -370,6 +391,8 @@ template<class Code,class Read> bool configure(std::uintptr_t base,Code code,Rea
                         !code(selectCapOffset,selectCapFingerprint)?"selectCode":"ok";
         config.renderer=base+rendererOffset;config.capOk=cap[0]=='o'&&cap[1]=='k';capFingerprint.store(cap,std::memory_order_relaxed);
     }
+    config.offOk=code(waitLoopOffset,waitLoopFingerprint);
+    config.world=got(worldGotOffset,worldOffset)?base+worldOffset:0;
     fingerprint.store(result,std::memory_order_relaxed);
     return result[0]=='o';
 }
@@ -425,13 +448,34 @@ inline unsigned applyCap(unsigned level) noexcept {
     const unsigned effective=now==want?level:0;s.capEffective.store(effective,std::memory_order_relaxed);return effective;
 }
 // OFF: zero +0x40 of every enabled slot of the proven slot table (render thread, inside the exact RenderIntoCubeShadowMap,
-// before the native call and before the planner reads the table). Returns the slots cleared.
-inline unsigned clearSlots(std::uintptr_t cube,unsigned n) noexcept {
-    const auto slots=peek<std::uintptr_t>(cube+cubeSlotsField);if(!slots)return 0;
+// before the native call and before the planner reads the table). ids[j] = the id cleared from slot j (0 = none).
+// Returns the slots cleared.
+inline unsigned clearSlots(std::uintptr_t cube,unsigned n,std::array<std::uint32_t,slotCount>& ids) noexcept {
+    ids={};const auto slots=peek<std::uintptr_t>(cube+cubeSlotsField);if(!slots)return 0;
     unsigned cleared{};
     for(unsigned j=0;j<n&&j<slotCount;++j){const auto a=slots+j*slotStride+slotIdField;std::uint32_t id=loadWord(a);
-        if(id&&exchangeWord(a,id,0))++cleared;}
+        if(id&&exchangeWord(a,id,0)){ids[j]=id;++cleared;}}
     return cleared;
+}
+// Compare-and-swap +0x40 of every slot with ids[j] != 0: restore 0 -> ids[j], otherwise ids[j] -> 0. Returns the swaps.
+inline unsigned swapSlotIds(std::uintptr_t cube,const std::array<std::uint32_t,slotCount>& ids,bool restore) noexcept {
+    const auto slots=peek<std::uintptr_t>(cube+cubeSlotsField);if(!slots)return 0;
+    unsigned swapped{};
+    for(unsigned j=0;j<slotCount;++j){if(!ids[j])continue;
+        std::uint32_t expected=restore?0u:ids[j];
+        if(exchangeWord(slots+j*slotStride+slotIdField,expected,restore?ids[j]:0u))++swapped;}
+    return swapped;
+}
+// Cube visibility requests (DrawListIndex = slot) with 0x40 issued and 0x10000 consumed missing (the condition
+// ResetVisibilityRequests terminates on). 0 when sagWorld::smInstance is unproven or not created.
+inline unsigned pendingCubeRequests() noexcept {
+    if(!config.world)return 0;
+    const auto world=peek<std::uintptr_t>(config.world);if(!world)return 0;
+    const auto entries=peek<std::uintptr_t>(world+visMgrField+requestsField);if(!entries)return 0;
+    unsigned pending{};
+    for(unsigned j=0;j<slotCount;++j)
+        if((peek<std::uint32_t>(entries+j*requestStride+requestFlagsField)&(requestIssued|requestConsumed))==requestIssued)++pending;
+    return pending;
 }
 struct CascadeScope { // NumUseCascade = 0 for the duration of the exact DrawCubeShadowMaps (spot cascade OFF)
     bool wrote{};std::uint32_t saved{};
@@ -500,9 +544,15 @@ inline void drawCube(void* self,std::uintptr_t caller) noexcept {
     applyCull(l.cull); // next frame's cube visibility build (main thread)
     applyCap(l.cap); // Next frame's SelectShadows (main thread); renderer = *sm_Instance (self is only passed through)
     if(l.cap!=capOff)s.offEffective.store(false,std::memory_order_relaxed); // renderInto sets it while OFF clears
+    offCube=0; // set by renderInto when OFF cleared slots for this call
     const auto t0=nowUs();
     {CascadeScope cascade(l.cascadeOff);originalDrawCube(self);}
     const auto t1=nowUs();s.drawCubeUsSum.fetch_add(t1>t0?t1-t0:0,std::memory_order_relaxed);
+    if(offCube){ // OFF: the native wait loop consumed the requests of the put-back ids; now the receivers must find no map
+        s.offReclears.fetch_add(swapSlotIds(offCube,offIds,false),std::memory_order_relaxed);
+        s.offPending.fetch_add(pendingCubeRequests(),std::memory_order_relaxed);s.offPendingChecks.fetch_add(1,std::memory_order_relaxed);
+        offCube=0;
+    }
     // readout after the native call: slot table as the receivers will use it (+0x40 cleared for empty caster lists)
     std::array<SlotView,slotCount> after{};const unsigned n=readSlots(cubeMap(),after);
     if(lastRenderIntoScene==sceneSerial.load(std::memory_order_relaxed))for(unsigned j=0;j<n;++j)
@@ -524,8 +574,9 @@ inline void renderInto(void* cube,std::uintptr_t caller) noexcept {
     const Levers l=requested();
     if(l.cap==capOff){ // OFF: no lamp shadows (spots too, and points while a foreign value suspends the cap)
         const unsigned count=std::min<unsigned>(peek<std::uint16_t>(c+cubeCountField),slotCount);
-        if(count==slotCount&&c==cubeMap()){
-            s.offClears.fetch_add(clearSlots(c,count),std::memory_order_relaxed);s.offFrames.fetch_add(1,std::memory_order_relaxed);
+        if(count==slotCount&&c==cubeMap()&&config.offOk){
+            const unsigned cleared=clearSlots(c,count,offIds);offCube=c;
+            s.offClears.fetch_add(cleared,std::memory_order_relaxed);s.offFrames.fetch_add(1,std::memory_order_relaxed);
             s.offEffective.store(true,std::memory_order_relaxed);}
         else{s.offRefused.fetch_add(1,std::memory_order_relaxed);s.offEffective.store(false,std::memory_order_relaxed);}
     }
@@ -561,6 +612,10 @@ inline void renderInto(void* cube,std::uintptr_t caller) noexcept {
     insideRender.store(true,std::memory_order_relaxed);
     originalRenderInto(cube);
     insideRender.store(false,std::memory_order_relaxed);
+    if(offCube==c){ // OFF: ids back before DrawCubeShadowMaps' wait loop (@0x2a54350) so it consumes every issued request
+        const unsigned back=swapSlotIds(c,offIds,true);unsigned want{};for(const auto id:offIds)want+=id?1u:0u;
+        s.offRestores.fetch_add(back,std::memory_order_relaxed);if(back!=want)s.offRestoreMisses.fetch_add(want-back,std::memory_order_relaxed);
+    }
     const auto t1=nowUs();const auto us=t1>t0?t1-t0:0;
     planner.finish(views);
     unsigned active{},rendered{},skipped{};std::uint64_t casters{};
@@ -648,7 +703,9 @@ inline std::string report() {
      <<",\"blockMismatch\":"<<s.capBlockMismatch.load()<<",\"mismatchWord\":"<<s.capMismatchWord.load()<<",\"mismatchValue\":"<<s.capMismatchValue.load()
      <<",\"lastFail\":"<<s.capLastFail.load()<<'}'
      <<",\"off\":{\"effective\":"<<(s.offEffective.load()?1:0)<<",\"frames\":"<<s.offFrames.load()<<",\"slotsCleared\":"<<s.offClears.load()
-     <<",\"refused\":"<<s.offRefused.load()<<'}'
+     <<",\"refused\":"<<s.offRefused.load()<<",\"ok\":"<<(config.offOk?1:0)<<",\"world\":"<<(config.world?1:0)
+     <<",\"restores\":"<<s.offRestores.load()<<",\"restoreMisses\":"<<s.offRestoreMisses.load()<<",\"reclears\":"<<s.offReclears.load()
+     <<",\"pendingChecks\":"<<s.offPendingChecks.load()<<",\"pending\":"<<s.offPending.load()<<'}'
      <<",\"capByLevel\":{";
     for(unsigned k=0;k<capLevels;++k){const auto f=s.capFrames[k].load();
         o<<(k?",":"")<<'"'<<capName(k)<<"\":{\"frames\":"<<f<<",\"shadowedPerFrame\":"<<mean(s.capShadowedSum[k].load(),f)

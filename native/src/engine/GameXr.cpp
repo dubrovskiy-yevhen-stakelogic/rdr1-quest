@@ -87,6 +87,7 @@
 #include "NativeReticleVisibility.h"
 #include "AimTargetReticle.h"
 #include "SnapTurn.h"
+#include "SmoothTurnClock.h"
 #include "Teleport.h" // Rendered view yaw publish + restore
 #include "vr/VrLocomotion.h" // LOCO: onStick (mapMovement), menu status
 #include "vr/VrHolsters.h"   // HOLSTERS: pad filter, weapon-hand substitution, HANDS bridge
@@ -213,7 +214,7 @@ bool mapMovement(void*,const runtime::ControllerSample&,std::uint64_t,std::array
 NativeCameraTurnApi snapTurnApi{};SnapTurnLatch snapTurnLatch;
 std::atomic<bool> snapTurnReady{};
 std::atomic<const char*> snapTurnState{"NOT_CONFIGURED"};
-std::atomic<std::uint64_t> snapTurnApplied{},snapTurnDeclined{},smoothTurnFrames{};
+std::atomic<std::uint64_t> snapTurnApplied{},snapTurnDeclined{},smoothTurnFrames{},smoothPacedFrames{};
 bool mapHorizontalLook(void*,const runtime::ControllerSample&,std::uint64_t,float&);
 int teleportViewTurn(float radians,std::uint64_t& turnNs) noexcept;
 #endif
@@ -4106,18 +4107,27 @@ bool mapHorizontalLook(void*,const runtime::ControllerSample& input,std::uint64_
     // TURN SMOOTH: stick-proportional turn every frame (dead zone.15, debug.rdrvr.vr.turn.speed deg/s, default 150) through the
     // same native setter; like the riding turn only the camera + weapon follow.
     if(::rdrvr::vr::settings().smoothTurn()){
+        static SmoothTurnClock turnClock;
         static std::uint64_t lastNs{};static unsigned polls{};static float rate{150.f};
         if((polls++&255u)==0){char v[PROP_VALUE_MAX]{};rate=__system_property_get("debug.rdrvr.vr.turn.speed",v)>0?std::clamp(float(std::atof(v)),30.f,360.f):150.f;}
-        const float dt=lastNs&&now>lastNs?std::min(float(double(now-lastNs)*1e-9),.05f):0.f;lastNs=now;
+        const auto elapsedNs=lastNs&&now>lastNs?now-lastNs:0;lastNs=now;
         snapTurnLatch.sample(false,{},x,now);
-        if(!view.world()||!(context.ordinaryFoot||riding)){snapTurnState=nativeWhy;return false;}
+        if(!view.world()||!(context.ordinaryFoot||riding)){turnClock.reset();snapTurnState=nativeWhy;return false;}
         const float stickX=x,ax=std::fabs(x);const float mag=ax>.15f?(ax-.15f)/.85f:0.f;x=0;
-        if(!eligible){snapTurnState="WAITING_FOR_CURRENT_CAMERA";return true;}
-        if(mag<=0.f||dt<=0.f){snapTurnState="SMOOTH_READY";return true;}
+        if(!eligible){turnClock.reset();snapTurnState="WAITING_FOR_CURRENT_CAMERA";return true;}
+        if(mag<=0.f||!elapsedNs){turnClock.reset();snapTurnState="SMOOTH_READY";return true;}
+        const auto& pacer=runtime::framePacer;
+        const auto period=pacer.periodNs();
+        const bool paced=runtime::spaceWarpControl.synthesizing()&&!runtime::spaceWarpControl.overBudget(now)&&
+            pacer.halfRate()&&!pacer.satActive()&&(pacer.mode()==unsigned(runtime::FramePacer::Mode::Lock36)||pacer.governorLevelHz()==36)&&
+            runtime::FramePacer::multiple(period,36)==2;
+        const float dt=turnClock.step(id,elapsedNs,paced?2*period:0);
         const float delta=-std::copysign(mag*rate*3.14159265f/180.f*dt,stickX);
         std::array<float,3> applied{};
-        if(!NativeCameraTurn(snapTurnApi).apply(delta,applied)){++snapTurnDeclined;snapTurnState="CAMERA_CHANGED_OR_UNAVAILABLE";return true;}
+        if(!NativeCameraTurn(snapTurnApi).apply(delta,applied)){turnClock.reset();++snapTurnDeclined;snapTurnState="CAMERA_CHANGED_OR_UNAVAILABLE";return true;}
+        if(turnClock.paced())++smoothPacedFrames;
         ++smoothTurnFrames;snapTurnState="SMOOTH_APPLIED";if(riding)noteRidingStickTurn(delta);
+        gameFoveationNoteTurn();
         ::rdrvr::vr::tploco::warp::noteUserTurn();::rdrvr::vr::weapon::noteTurn(delta,diagnostics::monotonicNs());
         return true;
     }
@@ -4157,7 +4167,7 @@ int teleportViewTurn(float radians,std::uint64_t& turnNs) noexcept {
         if(!controllerAimSpace.plan(plan)||plan.actorGuid!=context.actorGuid||!headCamera.matches(plan,now,view.revision))return 0;
         std::array<float,3> applied{};
         if(!NativeCameraTurn(snapTurnApi).apply(radians,applied)){++snapTurnDeclined;snapTurnState="CAMERA_CHANGED_OR_UNAVAILABLE";return -1;}
-        ++snapTurnApplied;snapTurnState="TELEPORT_VIEW_APPLIED";
+        ++snapTurnApplied;snapTurnState="TELEPORT_VIEW_APPLIED";gameFoveationNoteTurn();
         turnNs=diagnostics::monotonicNs();
         controllerAimSpace.afterNativeTurn(turnNs);
         ::rdrvr::vr::weapon::noteTurn(radians,turnNs);
@@ -4348,6 +4358,10 @@ HudResourceApi vrHudResourceApi() {
 // cancel. debug.rdrvr.vr.hud.screenvp 0 = off (then debug.rdrvr.vr.hud.mapfix can move the blips instead).
 std::uintptr_t vrHudScreenViewportGlobal{};
 void gameConfigureHudScreenViewport(std::uintptr_t global) noexcept {vrHudScreenViewportGlobal=global;}
+// FLASH AREA of a VR HUD frame: grcDevice::sm_GlobalWidth / sm_GlobalHeight (two int32 at `size`) pixels at the target origin, scaled by
+// hud::flashFit when TraceEntry FLASH FIT is installed (`fit`), else clipped by the target.
+std::uintptr_t vrHudFlashSizeGlobal{};bool vrHudFlashFit{};
+void gameConfigureHudFlash(std::uintptr_t size,bool fit) noexcept {vrHudFlashSizeGlobal=size;vrHudFlashFit=fit;}
 struct ScreenViewportPatch {std::uintptr_t vp{};std::int32_t saved[2]{};bool active{};std::atomic<std::uint64_t> applied{},restored{},skipped{};std::atomic<int> lastW{-1},lastH{-1};};
 ScreenViewportPatch screenVp;
 static void screenViewportRestore() noexcept {
@@ -4453,6 +4467,10 @@ bool vrHudBegin() noexcept {
            a.image.image!=i.image||a.texture!=s.texture){hud::skip(hud::Skip::Clear);return false;}
         hud::Source src{};src.image=a.image.image;src.generation=a.image.generation;src.extent={a.width,a.height};src.format=a.image.format;
         src.usage=a.image.usage;src.texture=a.texture;src.framebuffer=a.framebuffer;src.frame=hudFrameContext.world.renderFrameId;src.subtitles=subtitles;
+        {const auto& m=framebufferApi.memory;std::int32_t g[2]{};
+         if(vrHudFlashSizeGlobal&&m.read&&m.read(m.context,vrHudFlashSizeGlobal,g,sizeof g)&&g[0]>=64&&g[1]>=64&&g[0]<=8192&&g[1]<=8192){
+             src.flashScale=vrHudFlashFit?hud::flashFit(a.width,a.height,g[0],g[1]):1.f;
+             src.flash={std::min(a.width,std::uint32_t(std::lround(float(g[0])*src.flashScale))),std::min(a.height,std::uint32_t(std::lround(float(g[1])*src.flashScale)))};}}
         hud::begun(src);hud::alphaBegin();screenViewportApply(a.width,a.height);return true;
     }catch(...){hud::cancel();return false;}
 }
@@ -5897,7 +5915,7 @@ std::string gameXrReport() {
 #ifdef RDRVR_NATIVE_MENUS
     out<<",\"snapTurn\":{\"enabled\":"<<(snapTurnReady.load(std::memory_order_acquire)?"true":"false")<<",\"state\":\""<<snapTurnState.load()
        <<"\",\"degrees\":30,\"nativeSetterCalls\":"<<snapTurnApplied<<",\"declined\":"<<snapTurnDeclined<<",\"smoothFrames\":"<<smoothTurnFrames
-       <<",\"riding\":"<<ridingStickTurns.load()<<"}";
+       <<",\"smoothPacedFrames\":"<<smoothPacedFrames<<",\"riding\":"<<ridingStickTurns.load()<<"}";
 #endif
 #endif
     out<<",\"controlMap\":"<<::rdrvr::vr::controlmap::report();

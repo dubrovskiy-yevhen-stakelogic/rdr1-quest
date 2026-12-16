@@ -2505,7 +2505,9 @@ inline void Brain::frame(const H::ReloadFacts& f) noexcept {
         if(st.phase!=Phase::Closed){snapClosed(now,"WEAPON_LEFT_HAND");st=stateSnapshot(now);}
         held_=HeldKind::None;detector.reset(C::BlockOpen);prevTipValid_=prevPinchValid_=false;rollReset();rollSign_=0;rollLastDir_=0;
         if(lastWeapon_&&lastWeapon_!=w){std::lock_guard lock(modelMutex);if(Record* r=recordForLocked(lastWeapon_))r->fallback=false;}
-        {std::lock_guard lock(modelMutex);if(Record* r=recordForLocked(lastWeapon_))r->cockAdvanced=false;}
+        // a cock already turned the cylinder for the coming shot: kept when the same gun only moved to the other hand (HAMMER keeps it cocked)
+        const bool moved=w&&w==lastWeapon_&&lastHold_>=0&&hold>=0&&hold!=lastHold_&&H::movedByTransfer(lastGen_,gen);
+        if(!moved){std::lock_guard lock(modelMutex);if(Record* r=recordForLocked(lastWeapon_))r->cockAdvanced=false;}
         lastHold_=hold;lastWeapon_=w;lastGen_=gen;
     }
     if(!modeSeen_){modeSeen_=true;lastMode_=mode;} // the first frame only learns the mode (nothing can be open yet)

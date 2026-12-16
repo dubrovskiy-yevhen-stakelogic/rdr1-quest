@@ -20,8 +20,13 @@
 // SUBTITLES (stereo cutscenes): GameXr captures a cutscene / transition frame (and 3 s after it) as subtitles only: the consumer copies
 // just the subtitle band of the Flash area and shows it as one quad below the view (lazy yaw follow like HEAD), in HEAD and HAND,
 // with no panel / radar / wrist. The letterbox bars are dropped in the VR HUD interval (TraceEntry LETTERBOX).
-//   debug.rdrvr.vr.hud.subtitles 0 = no capture in cutscenes      debug.rdrvr.vr.hud.subband "x0,y0,x1,y1" per mille of the HUD
-//   image (default 0,250,818,409 = bottom of the 1374x720 Flash area)      debug.rdrvr.vr.hud.subdown degrees below the eyes (20)
+//   debug.rdrvr.vr.hud.subtitles 0 = no capture in cutscenes      debug.rdrvr.vr.hud.subband "x0,y0,x1,y1" per mille of the Flash
+//   area (default 0,611,1000,1000 = its bottom)                   debug.rdrvr.vr.hud.subdown degrees below the eyes (20)
+// FLASH AREA: every Flash movie gets a viewport of sm_GlobalWidth x sm_GlobalHeight pixels (1374x720) at the target origin
+// (grcDevice::SetWindowFullRes), whatever the HUD target size. A target smaller than that in either axis (GRAPHICS > RESOLUTION
+// below ~82 %) would clip its right / bottom part; TraceEntry FLASH FIT then scales that viewport uniformly by flashFit() inside the
+// VR HUD interval. Source::flash = the resulting Flash area in source pixels; the panel, the subtitle band and the ammo crop are
+// taken relative to it, so they follow every target size.
 // Fail closed: any mismatch (fingerprinted APIs, source format, layout, extent, frame identity) leaves the game's HUD interval
 // untouched for that frame; FAILED latches only on Vulkan/XR object failures. Kill switch debug.rdrvr.vr.hud 0 (startup): the
 // HUD row is OFF - PROP, no clear, no copy, no layer. Theater / menus / loading: no HUD layer at all
@@ -31,6 +36,8 @@
 //   debug.rdrvr.vr.hud.every   capture every Nth world frame (default 1 = every frame, 1..4)
 //   debug.rdrvr.vr.hud.alpha   0 (default) native HUD alpha, 1 = coverage alpha per draw (HudAlphaFlush, costs CPU per HUD draw)
 //   debug.rdrvr.vr.hud.radar   "x0,y0,x1,y1" per mille of the HUD image (default 10,660,350,990 = bottom-left radar + health ring)
+//   debug.rdrvr.vr.hud.flash   "w,h" per mille of the HUD image = the head panel (unset = the Flash area, any value below 100 = the
+//                              whole image)
 //   debug.rdrvr.vr.hud.deg     HEAD quad width in degrees (overrides HUD SIZE: SMALL 40 / MEDIUM 50 / LARGE 62)
 //   debug.rdrvr.vr.hud.dist    HEAD quad distance in cm (default 140)       debug.rdrvr.vr.hud.down  degrees below the eyes (10)
 //   debug.rdrvr.vr.hud.follow  1 (default) lazy yaw follow, 0 = head-locked
@@ -54,8 +61,8 @@
 //                              along = towards the muzzle, across = outwards (right of a right-hand gun), lift = gun up
 //   debug.rdrvr.vr.hud.ammotilt % of the remaining angle the strip tilts towards the eyes (default 50)
 //   debug.rdrvr.vr.hud.ammoface 1 (default) turned about the barrel to the eyes, 0 = flat on the gun's top plane
-//   debug.rdrvr.vr.hud.ammocrop "x0,y0,x1,y1" per mille of the HUD image (empty = off): the stock ammo element is cut out of the head
-//                              image and shown on the gun instead of the digits (live)
+//   debug.rdrvr.vr.hud.ammocrop "x0,y0,x1,y1" per mille of the Flash area (default 15,633,131,716, "-1" = off): the stock ammo element
+//                              is cut out of the head image and shown on the gun instead of the digits (live)
 #include <vulkan/vulkan.h>
 #include <openxr/openxr.h>
 #include <array>
@@ -81,7 +88,15 @@ enum class Skip : unsigned {NoWorld,NotWorld,Apis,Source,Binding,Format,Clear,Ri
 void skip(Skip why) noexcept;
 // The cleared target of this HUD interval (after the transparent clear was verified applied).
 struct Source {VkImage image{};std::uint64_t generation{};VkExtent2D extent{};VkFormat format{};VkImageUsageFlags usage{};std::uintptr_t texture{},framebuffer{};std::uint64_t frame{};
-    bool subtitles{};}; // subtitles: a stereo cutscene frame (only the subtitle band is shown)
+    bool subtitles{}; // subtitles: a stereo cutscene frame (only the subtitle band is shown)
+    VkExtent2D flash{};float flashScale{1.f};}; // Flash area in source pixels (0 = unknown); flashScale < 1 = FLASH FIT scales the Flash viewport
+// FLASH FIT scale for a HUD target w x h and the engine Flash size gw x gh (grcDevice::sm_GlobalWidth / Height): uniform, <= 1, so the
+// whole Flash area fits into the target. 1 = no change (target large enough, or sizes not plausible).
+inline float flashFit(std::uint32_t w,std::uint32_t h,std::int32_t gw,std::int32_t gh) noexcept {
+    if(w<64||h<64||gw<64||gh<64||gw>8192||gh>8192)return 1.f;
+    const float sx=float(w)/float(gw),sy=float(h)/float(gh),s=sx<sy?sx:sy;
+    return s<1.f?s:1.f;
+}
 void begun(const Source&) noexcept;
 bool active() noexcept;                  // between begun() and recorded()/cancel() on this frame
 const Source& activeSource() noexcept;   // render thread only

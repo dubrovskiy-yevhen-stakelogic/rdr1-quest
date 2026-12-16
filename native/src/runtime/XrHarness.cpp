@@ -7,6 +7,7 @@
 #include "NativeEarlyTelemetry.h"
 #endif
 #include "diagnostics/DrawStageTimings.h"
+#include "diagnostics/FrontierMenu.h"
 #include "diagnostics/ThreadLoad.h"
 #include "FragmentRateTelemetry.h"
 #ifdef RDRVR_BENCH_CONTROL
@@ -807,9 +808,13 @@ void XrHarness::frame() {
         const bool heatOnly=(heat||msg)&&!fpsOnly&&!diagnostics::profilingEnabled();
         if(menuOpen&&perfOverlay_.due(now)){
             const auto pairs=diagnostics::stereoHistory.recent("CAPTURED",now);
-            perfPixels_->draw(graphicsMenu_.pageText(pairs.hz,performance_.displayHz(),pairs.width,pairs.height));update=perfPixels_.get(); // GRAPHICS / VR / CHEATS
+            diagnostics::FrontierMenu::draw(*perfPixels_,graphicsMenu_.pageText(pairs.hz,performance_.displayHz(),pairs.width,pairs.height),
+                graphicsMenu_.selected(),GraphicsMenu::rowsOf(graphicsMenu_.page()));update=perfPixels_.get(); // GRAPHICS / VR / CHEATS
         }else if(welcomeOn&&perfOverlay_.due(now)){
-            char welcomeText[1024];::rdrvr::vr::welcome::compose(welcomeText,sizeof welcomeText);perfPixels_->draw(welcomeText);update=perfPixels_.get(); // Boost state re-read on every redraw (2 Hz)
+            auto& boost=::rdrvr::runtime::gpuBoost;
+            const bool on=boost.on();boost.noteWelcome(on);
+            diagnostics::FrontierMenu::welcome(*perfPixels_,modVersion,on,boost.helper());
+            update=perfPixels_.get();
         }else if(!menuOpen&&!welcomeOn&&(fpsOnly||heatOnly)&&perfOverlay_.due(now)){
             char text[128+msgs::panelChars];int n=0; // FPS line + the notice lines + the game's message
             if(fpsOnly){

@@ -216,6 +216,11 @@ inline std::atomic<std::uint32_t> ownedMask{},grabMask{};
 inline std::atomic<int> currentSlot{-1},holdHand{-1};
 inline std::atomic<bool> holdOurs{};
 inline std::atomic<std::uint32_t> holdSequence{},holdGeneration{};
+// the holdGeneration an OpTransfer produced (the same engine item moved to the other hand): HAMMER / RELOAD keep the gun's state
+inline std::atomic<std::uint32_t> transferGeneration{};
+// exactly one hold change since lastGen and it was a transfer
+inline bool movedByTransfer(std::uint32_t lastGen,std::uint32_t gen) noexcept {
+    return gen==lastGen+1u&&gen==transferGeneration.load(std::memory_order_relaxed);}
 // DUEL: the player's duel context (contexts+0x20 state, = aiPredicates::EvaluateIsPlayerInDuel)
 // from the poll's PlayerBlocks. The scripted duel reads the stock pad (aniDuel::UpdatePlayerDrawInput: right stick Y or the
 // draw input; then the Dead Eye paint / fire) and draws the revolver itself (SelectItem): while it is set route() hands the
@@ -373,6 +378,9 @@ inline std::atomic<const HammerSinks*> hammerSinks{};
 // window, never mere presence) / by frameBegin (hold guard, FORCE AIM TRIGGER, SA cocked)
 inline std::array<std::atomic<std::uint64_t>,2> hammerContactNs{};
 inline std::atomic<std::uint64_t> hammerHoldGuardUntilNs{},hammerAimNs{},hammerTransferBlockNs{300'000'000};inline std::atomic<bool> hammerCocked{};
+// HAMMER drives the held revolver's hammer (mode != OFF): BODY keeps the holding thumb on the grip (the engine's fire animation starts at
+// the shot, so its thumb motion would follow the shot)
+inline std::atomic<bool> hammerThumbRest{};
 inline std::atomic<std::uint64_t> hammerReleaseDeferred{},hammerTransferSuppressed{},hammerRearmLatched{};
 inline std::atomic<std::uint64_t> armMaskBlocked{}; // SOFT RE-ARM: frames a trigger held across a scene-camera change was withheld
 inline std::atomic<std::uint64_t> triggerEdges{},triggerForwarded{},ltBlockedFrames{},rtBlockedMelee{},rtBlockedCylinder{},rtBlockedRearm{},
@@ -2539,6 +2547,7 @@ class EngineSide {
             if(!s.handItem){dualRefuse(DualNotInHand,hand,now);transfersRefused.fetch_add(1,std::memory_order_relaxed);return Result::Done;}
             if(phantom_.item&&phantom_.hand==int(hand)){dualRefuse(DualHandBusy,hand,now);transfersRefused.fetch_add(1,std::memory_order_relaxed);return Result::Done;}
             expected_=0;lastHandItem_=s.handItem;setHold(int(hand),true,c.sequence);transfersDone.fetch_add(1,std::memory_order_relaxed);
+            transferGeneration.store(holdGeneration.load(std::memory_order_relaxed),std::memory_order_relaxed);
             noteEvent(EvSwap,s.handSlot,int(hand),"TRANSFER",now);
             give(hand,c.arg[3]);return Result::Done;
         }

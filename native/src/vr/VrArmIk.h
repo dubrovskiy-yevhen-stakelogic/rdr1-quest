@@ -462,6 +462,7 @@ struct ArmPoseInput {
     // Optional finger joint locals (rotation) per [finger * kJoints + joint] where bit k of fingerPoseMask is set: they replace the
     // curl of `fingers` for that joint (e.g. the other hand's pose mirrored).
     const Quat* fingerPose=nullptr;std::uint16_t fingerPoseMask=0;
+    std::uint16_t fingerNativeMask=0; // joints (same bit layout) that keep the animated local instead of `fingers`
 };
 struct ArmPoseOutput {
     ArmIkOutput ik;float twist=0;bool clavicleMoved=false;float clavicleAngle=0;bool fingersPosed=false;
@@ -517,7 +518,7 @@ inline bool PoseArm(const ArmRig& rig,const ArmPoseInput& in,Mat34* obj,Mat34* l
             const float frac=FingerFraction(in.fingers,f,in.grip,in.trigger);
             for(int j=0;j<kJoints;++j){
                 const int r=rig.fingerRel[f][j];if(r<=0||r>=n||rig.pinned[r])continue;
-                const int k=f*kJoints+j;
+                const int k=f*kJoints+j;if((in.fingerNativeMask>>k)&1u)continue;
                 const Quat target=in.fingerPose&&((in.fingerPoseMask>>k)&1u)?Normalize(in.fingerPose[k]):
                     CurlJoint(rig.curl.bind[f][j],rig.curl.axis[f][j],frac*rig.curl.fist[f][j]);
                 const Quat anim=ToQuat(Orthonormalize(local[r].Rot()));

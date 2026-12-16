@@ -336,6 +336,7 @@ inline void maxOf(std::atomic<float>& a,float v) noexcept {float m=a.load(std::m
 struct ArmStats {
     Counter applied{},clamped{},stretched{},clavicle{},derived{},support{},free{},nativeHold{},noTarget{},poseFailed{},fingers{};
     Counter holdMirror{},holdGrip{},itemAttach{}; // LEFT hold: fingers mirrored / procedural grip, item on the left attachment bone
+    Counter thumbRest{}; // revolver hold: the thumb on the grip instead of the fire animation (holsters::hammerThumbRest)
     std::atomic<float> weight{},clampCmMax{},stretchCmMax{},clavicleDegMax{},targetErrMmMax{},lastClampCm{},lastTwistDeg{};
     Counter driftFrames{},driftOver1cm{},reasserted{};std::atomic<float> driftCmMax{},driftDegMax{},lastDriftCm{};
     // RIDING (rider-frame memory only): wanted but no hand pose, held, holds that ran out, blend-out frames, crossfades + their frames
@@ -816,6 +817,7 @@ inline float applyYaw(A::Mat34* g,A::Mat34& l0,const A::Mat34& root,int count,co
 struct ArmJob {
     int side{};A::Mat34 target{};float weight{};A::FingerMode fingers{A::FingerMode::Native};float grip{},trigger{};bool write{true};
     const A::Quat* fingerPose{};std::uint16_t fingerPoseMask{}; // per-joint finger locals replacing the curl (ArmPoseInput)
+    std::uint16_t fingerNativeMask{}; // per-joint: keep the animated local (ArmPoseInput)
 };
 // g = this frame's globals (after the body yaw), the source of the solve; globals / locals = the skeleton memory written.
 inline bool solveArm(const Rig& r,int side,const A::Mat34* g,float* globals,unsigned char* locals,const ArmJob& job,ArmMemory& mem,const Basis& basis,
@@ -832,7 +834,7 @@ inline bool solveArm(const Rig& r,int side,const A::Mat34* g,float* globals,unsi
     p.rollShare=c.rollShare;p.stretchMax=c.stretchCm*.01f;p.right=basis.right;p.forward=basis.forward;p.up=basis.up;
     in.lastPerp=mem.lastPerp;in.hingeLocal=mem.hingeLocal;in.clavicleReach=c.clavicle;in.clavicleMaxRadians=c.clavicleDeg*A::kDegToRad;
     in.fingers=c.fingers?job.fingers:A::FingerMode::Native;in.grip=job.grip;in.trigger=job.trigger;
-    in.fingerPose=job.fingerPose;in.fingerPoseMask=job.fingerPoseMask;
+    in.fingerPose=job.fingerPose;in.fingerPoseMask=job.fingerPoseMask;in.fingerNativeMask=job.fingerNativeMask;
     if(!A::PoseArm(rig,in,obj.data(),loc.data(),modified.data(),out))return false;
     mem.lastPerp=out.ik.perp;mem.hingeLocal=out.ik.hingeLocal;
     if(job.write){
@@ -1772,6 +1774,15 @@ inline ApplyResult applyBody(const Rig& r,float* globals,unsigned char* locals,c
                 job.fingers=A::FingerMode::Grip;job.trigger=gun?(h.valid?h.trigger:0.f):1.f;
                 if(leftPoseMask){job.fingerPose=leftPose.data();job.fingerPoseMask=leftPoseMask;bump(st.holdMirror);}else bump(st.holdGrip);
             }
+            // a revolver whose hammer HAMMER drives: the thumb rests on the grip (the Grip curl), the other fingers as above. The engine's
+            // fire animation starts at the shot (aniAim::Fire), so its thumb motion would follow the shot while the hammer shown stays
+            // down until the next cock
+            if(have&&holding&&c.fingers&&(engineHeld?f.firearm:f.phantomFirearm)&&H::hammerThumbRest.load(std::memory_order_relaxed)){
+                constexpr std::uint16_t thumb=(1u<<A::kJoints)-1u; // kThumb = 0: bits 0..kJoints-1
+                if(job.fingers==A::FingerMode::Native){job.fingers=A::FingerMode::Grip;job.fingerNativeMask=std::uint16_t(~thumb);}
+                else if(job.fingers==A::FingerMode::Grip)job.fingerPoseMask=std::uint16_t(job.fingerPoseMask&~thumb);
+                bump(st.thumbRest);
+            }
         }
         const bool live=have; // ARC: solved to this frame's controller target (not the blend-out of the last one)
         bool held=false;
@@ -2256,7 +2267,7 @@ inline std::string report() {
         std::snprintf(b,sizeof b,"%s{\"side\":\"%s\",\"weight\":%.2f,\"applied\":%llu,\"targets\":{\"derived\":%llu,\"support\":%llu,\"free\":%llu,\"nativeHold\":%llu,"
             "\"none\":%llu},\"clamped\":%llu,\"clampCmMax\":%.1f,\"lastClampCm\":%.1f,\"stretched\":%llu,\"stretchCmMax\":%.1f,\"clavicle\":%llu,\"clavicleDegMax\":%.1f,"
             "\"targetErrMmMax\":%.2f,\"twistDeg\":%.1f,\"fingers\":%llu,\"poseFailed\":%llu,\"drift\":{\"frames\":%llu,\"over1cm\":%llu,\"cmMax\":%.2f,\"degMax\":%.1f,"
-            "\"lastCm\":%.2f,\"reasserted\":%llu},\"hold\":{\"mirror\":%llu,\"grip\":%llu,\"itemAttach\":%llu},"
+            "\"lastCm\":%.2f,\"reasserted\":%llu},\"hold\":{\"mirror\":%llu,\"grip\":%llu,\"itemAttach\":%llu,\"thumbRest\":%llu},"
             "\"mounted\":{\"none\":%llu,\"hold\":%llu,\"holdExpired\":%llu,\"blendOut\":%llu,\"fades\":%llu,\"fadeFrames\":%llu},\"armJumps\":%llu}",s?",":"",s?"LEFT":"RIGHT",
             double(a.weight.load()),(unsigned long long)a.applied.load(),
             (unsigned long long)a.derived.load(),(unsigned long long)a.support.load(),(unsigned long long)a.free.load(),(unsigned long long)a.nativeHold.load(),
@@ -2265,7 +2276,7 @@ inline std::string report() {
             double(a.targetErrMmMax.load()),double(a.lastTwistDeg.load()),(unsigned long long)a.fingers.load(),(unsigned long long)a.poseFailed.load(),
             (unsigned long long)a.driftFrames.load(),(unsigned long long)a.driftOver1cm.load(),double(a.driftCmMax.load()),double(a.driftDegMax.load()),
             double(a.lastDriftCm.load()),(unsigned long long)a.reasserted.load(),(unsigned long long)a.holdMirror.load(),
-            (unsigned long long)a.holdGrip.load(),(unsigned long long)a.itemAttach.load(),(unsigned long long)a.mountNone.load(),
+            (unsigned long long)a.holdGrip.load(),(unsigned long long)a.itemAttach.load(),(unsigned long long)a.thumbRest.load(),(unsigned long long)a.mountNone.load(),
             (unsigned long long)a.mountHold.load(),(unsigned long long)a.mountHoldExpired.load(),(unsigned long long)a.mountBlendOut.load(),
             (unsigned long long)a.mountFades.load(),(unsigned long long)a.mountFadeFrames.load(),(unsigned long long)a.armJumps.load());out+=b;}
     std::snprintf(b,sizeof b,"],\"weapon\":{\"derivedSideMismatch\":%llu,\"fingerMirror\":%s,\"leftMirror\":%s,\"support\":[%.0f,%.0f,%.1f]},"

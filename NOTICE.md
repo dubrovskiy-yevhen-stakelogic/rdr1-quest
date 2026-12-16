@@ -17,6 +17,13 @@
 - **MiamiVR Quest port**: the theater anchoring in
   `native/src/runtime/XrHarness.cpp` is adapted from the MiamiVR Quest port,
   MIT License (`assets/licenses/MiamiVR-Quest-LICENSE.txt`).
+- **Roboto Bold** (menu), copyright 2011 The Roboto Project Authors.
+  The rasterized glyphs in `native/src/diagnostics/MenuGlyphs.inc` use
+  the SIL Open Font License 1.1 (`native/src/diagnostics/Roboto-OFL.txt`).
+- **Roboto Medium** (welcome panel), copyright 2011 Google Inc.
+  The ASCII atlas from the GT2 VR panel was downsampled for
+  `native/src/diagnostics/WelcomeGlyphs.inc` under the Apache License 2.0
+  (`native/src/diagnostics/Roboto-Apache-2.0.txt`).
 - **LLVM libc++**: linked statically from the Android NDK, Apache License 2.0
   with LLVM exceptions.
 

@@ -18,7 +18,7 @@
 //    inserted. An empty drawn tile (no pass) whose old content had draws drops its snapshot,
 //    so the next frame renders the full atlas (the native Clear would have emptied it); the byte goes back if no pass took it.
 //  * Before every upload of the map (BeginRenderShadowsIntoShadowCollector / SetShadowMapConstants), each drawable tile's
-//    16-byte sphere entry CShadowMap+0x130+16t is written from its snapshot (entry 0 stays native).
+//    16-byte sphere entry CShadowMap+0x130+16t is written from its snapshot (entry 0 only while tile 0 is drawn).
 //  * Full frame (native path incl. the engine Clear) teaches the atlas extent, the clear value and the tile quadrants
 //    (vkCmdSetViewport) and commits a snapshot for every tile it drew. Idle frame (indoor gate) = no atlas call + compose.
 // Every engine pointer is proven by configure(); every hook acts only with rt.armed (set around the
@@ -121,11 +121,18 @@ inline constexpr std::uint64_t faultWindowFrames=600;
 inline constexpr unsigned faultLimit=3;
 
 // ---- pure policy (host-tested) ----
-struct Shape {unsigned drawable{};bool ok{};}; // bit t = tile t is drawn by the engine; ok = {1,2,3} or {1,2}
+// bit t = tile t is drawn by the engine; ok = {1,2,3}, {1,2}, {0,1,2,3}, {0,1,2} or {0,1}.
+// Tile 0 is drawn while CShadowMap+0x74 != 1.0. sagRenderer::CreateSceneVisibility (0x2a514ec..0x2a51548) writes +0x74 =
+// max(snow term, 1 - fade of the first character-shadow renResource slot (type +0x168 == 2, fade +0x16c; 1 when there is none),
+// network detail term); in gameplay that slot is requested every frame (PrepareCharacterShadowVisibilityRequests 0x2a5a0d8..
+// 0x2a5a17c) and lost to lamps that outbid it (PrepareCubeShadowVisibilityRequests 0x2a52834..0x2a528d8), so tile 0 comes and
+// goes with the lamps the stock camera selects. Its quadrant, matrix, sphere entry and caster list (ltLightProxy counter starts
+// at 0, DrawShadowMaps 0x2a53f64) follow the same per-tile rules as tiles 1..3.
+struct Shape {unsigned drawable{};bool ok{};};
 inline Shape shapeOf(unsigned tileCount,int fadeTiles,float skipFirst) noexcept {
     Shape s{};const int n=std::min(int(tileCount)-fadeTiles,16);const unsigned first=skipFirst==1.f?1u:0u;
     for(int t=int(first);t<n;++t)s.drawable|=1u<<unsigned(t);
-    s.ok=s.drawable==0xeu||s.drawable==0x6u;return s;
+    s.ok=s.drawable==0xeu||s.drawable==0x6u||s.drawable==0xfu||s.drawable==0x7u||s.drawable==0x3u;return s;
 }
 inline unsigned tileOf(unsigned drawable,unsigned k) noexcept { // k-th set bit (cyclic); 0 when empty
     const unsigned n=unsigned(std::popcount(drawable));if(!n)return 0;
@@ -142,13 +149,19 @@ struct Inputs {unsigned level{};Shape shape{};unsigned prevDrawable{};bool snaps
                float frameMoveM{},sunDegOldest{};std::array<float,4> coverage{}; // |c_now - c_snap| / r_snap per tile
                bool gate{};bool exit{};Delta sinceCycle{};std::uint64_t sinceCycleUs{~0ull};};
 struct Plan {Kind kind{Full};unsigned mask{};unsigned reason{NoSnapshot};unsigned trigger{GateNone};bool cycleStart{};};
-struct PlanState {unsigned phase{},cycleLeft{};bool order1213{};};
+struct PlanState {unsigned phase{},cycleLeft{};bool order1213{},balanced{};};
 // Tiles drawn on a partial frame. Level 5: D[phase] (order 1-2-1-3: D[0] on even phases, the others in turn on odd ones);
 // level 6: D[0] | D[1 + phase % (|D|-1)].
-inline unsigned maskFor(unsigned level,unsigned drawable,unsigned phase,bool order1213) noexcept {
+inline unsigned maskFor(unsigned level,unsigned drawable,unsigned phase,bool order1213,bool balanced=false) noexcept {
     const unsigned n=unsigned(std::popcount(drawable));if(!n)return 0;
     if(level==levelStaggerFar&&n>=2)return (1u<<tileOf(drawable,0))|(1u<<tileOf(drawable,1+phase%(n-1)));
-    if(order1213&&n>=2)return 1u<<tileOf(drawable,phase%2==0?0:1+(phase/2)%(n-1));
+    // Same one-tile budget. With the extra character tile, refresh both
+    // near tiles every three frames and alternate the far ones.
+    if(balanced&&level==levelStagger&&n==4){
+        constexpr unsigned order[]{0,1,2,0,1,3};
+        return 1u<<tileOf(drawable,order[phase%6]);
+    }
+    if((order1213||balanced)&&n>=2)return 1u<<tileOf(drawable,phase%2==0?0:1+(phase/2)%(n-1));
     return 1u<<tileOf(drawable,phase%n);
 }
 // Full triggers in this order: fault, noSnapshot, shape, learn, noPose, cut, sun, coverage (masked tiles of this frame),
@@ -172,7 +185,7 @@ inline Plan plan(PlanState& ps,const Inputs& in,const Thresholds& t,float covera
         }
         if(p.kind==Partial){p.reason=Cycle;p.mask=maskFor(in.level,d,next.phase,false);++next.phase;if(next.cycleLeft)--next.cycleLeft;}
     }else{
-        next.cycleLeft=0;p.mask=maskFor(in.level,d,next.phase,next.order1213&&in.level==levelStagger);++next.phase;
+        next.cycleLeft=0;p.mask=maskFor(in.level,d,next.phase,next.order1213&&in.level==levelStagger,next.balanced);++next.phase;
     }
     const auto full=[&](unsigned reason){ps.cycleLeft=0;return Plan{Full,d,reason,p.trigger==GateExit?unsigned(GateExit):unsigned(GateNone),false};};
     if(in.fault)return full(Fault);
@@ -364,6 +377,9 @@ struct Counters {
     std::array<std::array<std::atomic<std::uint64_t>,10>,4> coverageHist{};
     std::atomic<std::uint64_t> counterMismatch{},maskRefused{},clearsDropped{},clearShadowMapSeen{},composes{},composeOther{},invalidations{},unplannedTiles{};
     std::atomic<std::uint64_t> emptyRedraws{},byteRestores{}; // empty drawn tile over drawn content -> snapshot dropped; unused byte put back
+    // drawable-set changes (written only on a change): count, entries per set (index = drawable & 15), the last set and its +0x74
+    std::atomic<std::uint64_t> shapeChanges{};std::array<std::atomic<std::uint64_t>,16> shapeEntered{};
+    std::atomic<unsigned> drawableLast{};std::atomic<float> skipFirstLast{-1.f};
     std::array<std::atomic<std::uint64_t>,FaultCount> faults{};
     std::atomic<int> gateActive{-1};std::atomic<std::uint64_t> gateCycles{},gateIdle{};std::array<std::atomic<std::uint64_t>,GateTriggerCount> gateTriggers{};
     LogHistogram cpuUs;std::atomic<std::uint64_t> cpuUsSum{};
@@ -556,7 +572,11 @@ inline Kind route(void* map,const Request& req,const Pose& now) noexcept {
     const auto us=clockUs();
     in.sinceCycle=delta(r.cyclePose,now);in.sinceCycleUs=r.cycleUs&&us>=r.cycleUs?us-r.cycleUs:~0ull;
     r.ps.order1213=(bits&PropOrder)!=0;
+    r.ps.balanced=cascadeCullEffective()==3&&req.level==levelStagger;
     const Plan p=plan(r.ps,in,thresholds);
+    if(d!=r.drawable){add(c.shapeChanges);add(c.shapeEntered[d&15u]);c.drawableLast.store(d,std::memory_order_relaxed);
+        float skip{};std::memcpy(&skip,static_cast<const unsigned char*>(map)+skipFirstField,sizeof skip);
+        c.skipFirstLast.store(std::isfinite(skip)?skip:-1.f,std::memory_order_relaxed);}
     r.lastPose=now;r.pose=now;r.drawable=d;
     if(p.cycleStart||p.kind==Full){r.cyclePose=now;r.cycleUs=us?us:1;}
     if(p.cycleStart)add(c.gateCycles);
@@ -595,7 +615,7 @@ inline bool proxyReady(const void* map,unsigned t,bool countMismatch) noexcept {
 inline bool windowRequested() noexcept {
     return !(property.load(std::memory_order_relaxed)&PropNoPlayer)&&stereo::testMode.load(std::memory_order_relaxed)!=stereo::testModePlayerShadowOff;
 }
-inline unsigned windowTileOf(unsigned drawable) noexcept {return tileOf(drawable,0);} // the nearest drawable tile (1)
+inline unsigned windowTileOf(unsigned drawable) noexcept {return tileOf(drawable,0);} // the nearest drawable tile (0 or 1)
 inline void windowRestoreVp() noexcept {auto& r=rt;if(r.windowVp){std::memcpy(r.windowVp,r.freshVp.data(),player::vpBytes);r.windowVp=nullptr;}}
 // beforeBeginTile of a masked tile on a partial frame: decide the window and put the snapshot viewport back (so the native
 // BeginTileAroundSphere sets the old view current and rebuilds the old matrix).
@@ -988,7 +1008,9 @@ inline void report(std::ostream& o) {
     o<<",\"maxAgeFrames\":";arr(c.maxAgeFrames);
     o<<",\"ageHist\":[";for(unsigned i=0;i<8;++i)o<<(i?",":"")<<ld(c.ageHist[i]);
     o<<"],\"coverageHist\":[";for(unsigned t=0;t<4;++t){o<<(t?",":"")<<'[';for(unsigned i=0;i<10;++i)o<<(i?",":"")<<ld(c.coverageHist[t][i]);o<<']';}
-    o<<"],\"counterMismatch\":"<<ld(c.counterMismatch)<<",\"maskRefused\":"<<ld(c.maskRefused)<<",\"clearsDropped\":"<<ld(c.clearsDropped)
+    o<<"],\"shape\":{\"changes\":"<<ld(c.shapeChanges)<<",\"drawableLast\":"<<c.drawableLast.load()<<",\"skipFirstLast\":"<<f(c.skipFirstLast.load())
+     <<",\"entered\":{";{bool first=true;for(unsigned i=0;i<16;++i){const auto v=ld(c.shapeEntered[i]);if(!v)continue;o<<(first?"":",")<<"\"0x"<<std::hex<<i<<std::dec<<"\":"<<v;first=false;}}
+    o<<"}},\"counterMismatch\":"<<ld(c.counterMismatch)<<",\"maskRefused\":"<<ld(c.maskRefused)<<",\"clearsDropped\":"<<ld(c.clearsDropped)
      <<",\"clearShadowMapSeen\":"<<ld(c.clearShadowMapSeen)<<",\"composes\":"<<ld(c.composes)<<",\"composeOther\":"<<ld(c.composeOther)
      <<",\"invalidations\":"<<ld(c.invalidations)<<",\"unplannedTiles\":"<<ld(c.unplannedTiles)<<",\"emptyRedraws\":"<<ld(c.emptyRedraws)
      <<",\"byteRestores\":"<<ld(c.byteRestores)<<",\"faults\":{";

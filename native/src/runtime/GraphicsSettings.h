@@ -157,7 +157,7 @@ public:
     static const char* shadowMapName(unsigned) noexcept;
     static const char* grassDistanceName(unsigned) noexcept;
     // Further rows. Each count is the cfg bound (a value >= count is rejected).
-    static constexpr unsigned postFxModes=3,textureFilterLevels=5,mipBiasLevels=3,sharpenModes=4,cascadeCullLevels=3,xrQueuePriorities=2;
+    static constexpr unsigned postFxModes=3,textureFilterLevels=5,mipBiasLevels=3,sharpenModes=4,cascadeCullLevels=4,xrQueuePriorities=2;
     static constexpr unsigned foveationUltra=4,foveationAuto=5,frameRateAdaptive=3,shadowUpdateIndoor=4,postFxOffFast=2;
     static constexpr unsigned shadowUpdateStagger=5,shadowUpdateStaggerFar=6;
     // SUN SHADOWS "STAGGER / NIGHT OFF" (cfg shadowUpdate=7, version stays 4; an older build rejects such a file).
@@ -166,7 +166,7 @@ public:
     static const char* textureFilterName(unsigned) noexcept;   // NATIVE, 8X, 4X, 2X, OFF
     static const char* mipBiasName(unsigned) noexcept;         // 0, 0.25, 0.5
     static const char* sharpenName(unsigned) noexcept;         // OFF, NORMAL, QUALITY, AUTO
-    static const char* cascadeCullName(unsigned) noexcept;     // NATIVE, X2, X4
+    static const char* cascadeCullName(unsigned) noexcept;     // NATIVE, X2, X4, BALANCED
     static const char* xrQueuePriorityName(unsigned) noexcept; // NORMAL, PRIORITY
     static constexpr unsigned lampShadowsPresets=6;
     static constexpr unsigned lampShadowsCap2=4,lampShadowsOff=5;
@@ -185,7 +185,7 @@ public:
     // Requested anisotropy cap (0 = engine native, 1 = filtering off), global mip bias, CS2/CS3 threshold scale.
     static constexpr unsigned textureFilterAnisotropy(unsigned l) noexcept {return l==1?8u:l==2?4u:l==3?2u:l==4?1u:0u;}
     static constexpr float mipBiasValue(unsigned l) noexcept {return l==1?.25f:l==2?.5f:0.f;}
-    static constexpr float cascadeCullScale(unsigned l) noexcept {return l==1?2.f:l==2?4.f:1.f;}
+    static constexpr float cascadeCullScale(unsigned l,unsigned index=0) noexcept {return l==3?(index?2.f:1.5f):l==1?2.f:l==2?4.f:1.f;}
     // XrCompositionLayerSettingsFB::layerFlags: NORMAL 0x4 (NORMAL_SHARPENING), QUALITY 0x8 (QUALITY_SHARPENING), AUTO
     // 0x20|0x8 (AUTO_LAYER_FILTER_BIT_META | QUALITY_SHARPENING), or 0x4 without XR_META_automatic_layer_filter.
     // Never a super-sampling bit (0x1/0x2).

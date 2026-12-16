@@ -191,6 +191,7 @@ struct Config {
     float dominance{.55f};std::uint64_t refractoryNs{90'000'000}; // .dominance (backward share of the relative speed) / .refractory <ms>
     int retry{0};unsigned pulseFrames{1};                    // .retry (diagnostic only) / .pulse <frames>
     bool drawCocked{},thumbCock{true};                           // .drawcocked 1 / .thumbcock 1 (SA)
+    bool thumbRest{true};                                    // .thumbrest 0 = the holding thumb follows the engine animation (BODY)
     int visual{1};float visualForceDeg{};                    // .visual 0 | force <deg> (H2; 1 = auto, self-gated)
     bool ring{false};                                        // .ring 1 = the yellow hint ring while cocking (default off)
     int boneIndex{-1};std::array<char,32> boneName{};        // .bone <i|name> (default: the first bone whose name contains "hammer")
@@ -348,7 +349,7 @@ struct Counters {
         mergedExpired{},triggerMerged{},claimsStale{}, // Open pulses across a claimed fire that expired (FAN / R1), fires claimed by a non-fresh pulse
         edgesMerged{}; // Forwarded R1 / SA edges that will not get a shot of their own (no pulse room, or their pulse merged) -> vr.weapon.fire
     // SA
-    std::atomic<std::uint64_t> saCocks{},saThumbCocks{},saShots{},saDownPresses{},saRefused{},saAutoCockDual{},saDry{};
+    std::atomic<std::uint64_t> saCocks{},saThumbCocks{},saShots{},saDownPresses{},saRefused{},saAutoCockDual{},saDry{},saTransferKept{};
     std::atomic<std::uint64_t> dryTriggers{},fanShots{},cockedShots{},fanDry{}; // REALISTIC: trigger on a down hammer / trigger-held fan shots / cocked-trigger shots / fan strokes refused (empty / reload gate)
     // override
     std::atomic<std::uint64_t> chamberWrites{},chamberRestores{},chamberForeign{},chamberInvalid{},chamberSkippedNative{};
@@ -1415,8 +1416,12 @@ public:
         { // The held sidearm's action from the engine hand item's type name (written by the holsters' inventory sample)
             const auto name=H::handName.load();heldAction.store(f.hold>=0?classifyAction(name.c_str()):ActionUnknown,std::memory_order_relaxed);}
         const unsigned md=mode();
+        {const int a=heldAction.load(std::memory_order_relaxed);H::hammerThumbRest.store(config.thumbRest&&md!=ModeOff&&f.hold>=0&&(a==ActionSingle||a==ActionDouble),std::memory_order_relaxed);}
         const int hold=f.hold;const auto gen=H::holdGeneration.load(std::memory_order_relaxed);
-        if(gen!=lastGen_||hold!=lastHold_){lastGen_=gen;lastHold_=hold;sa_=config.drawCocked?SaCocked:SaDown;cancelPulses();waiting_={};rawPass_=false;thumbWas_=false;}
+        if(gen!=lastGen_||hold!=lastHold_){ // a new hold resets the hammer; a transfer to the other hand keeps the gun's cocked hammer
+            const bool keep=sa_==SaCocked&&lastHold_>=0&&hold>=0&&hold!=lastHold_&&H::movedByTransfer(lastGen_,gen);
+            if(keep)bump(ctr.saTransferKept);
+            lastGen_=gen;lastHold_=hold;sa_=keep||config.drawCocked?SaCocked:SaDown;cancelPulses();waiting_={};rawPass_=false;thumbWas_=false;}
         if(md!=ModeSingle||f.menu)sa_=SaDown;
         {const auto fs=saFiredSeq.load(std::memory_order_acquire);if(fs!=saFiredSeen_){saFiredSeen_=fs;if(sa_==SaFiring)sa_=SaDown;}}
         Facts facts{};const bool haveFacts=freshFacts(facts,f.now);
@@ -1746,6 +1751,7 @@ inline Config readConfig() noexcept {
     num(".dominance",0.f,1.f,c.dominance);ms(".refractory",0.f,1000.f,c.refractoryNs);
     c.retry=on(prop(".retry"))?1:0;{float v=-1.f;num(".pulse",1.f,4.f,v);if(v>=1.f)c.pulseFrames=unsigned(v);}
     c.drawCocked=on(prop(".drawcocked"));c.thumbCock=!off(prop(".thumbcock")); // default ON (.thumbcock 0 = off)
+    c.thumbRest=!off(prop(".thumbrest"));
     {const auto v=prop(".visual");if(off(v))c.visual=0;else if(v.rfind("force",0)==0){float d=0.f;int n=0;
         if(L::parseFloats(v.substr(5),&d,1,n)&&n==1&&std::fabs(d)<=80.f){c.visual=2;c.visualForceDeg=d;}}}
     c.ring=prop(".ring")=="1";
@@ -1783,7 +1789,7 @@ inline void resetForTests() noexcept {
     lastFireNs.store(0);lastClaimNs.store(0);saFiredSeq.store(0);saRefusedSeq.store(0);chamberActive.store(false);spreadLastNs.store(0);
     strokeSeenSession.store(false);saStateWord.store(0);dragKWord.store(0.f);dragNs.store(0);cockWaitNs.store(0);cockShowNs.store(0);ctr.changedWithoutClip.store(0); // the session gate of H2
     zoneBone.store(-1);zoneSourceSeen.store(0);zoneState.store(ZoneUnknown);heldAction.store(ActionUnknown);
-    H::hammerHoldGuardUntilNs.store(0);H::hammerAimNs.store(0);H::hammerCocked.store(false);for(auto& c:H::hammerContactNs)c.store(0);
+    H::hammerHoldGuardUntilNs.store(0);H::hammerAimNs.store(0);H::hammerCocked.store(false);H::hammerThumbRest.store(false);for(auto& c:H::hammerContactNs)c.store(0);
 }
 
 // =====================================================================================================================
@@ -1864,9 +1870,9 @@ inline std::string report() {
             "\"attack240\":%d,\"reload248\":%d,\"weapon120\":%u,\"sinceFireGameS\":%.3f,\"chamber\":%.3f,\"ammo\":%.0f,\"bit3Seen\":%s}},",
             l.ns&&now>=l.ns?double(now-l.ns)/1e6:-1.0,kindName(l.kind),l.valid?"true":"false",bits,l.state,double(l.phase),double(l.window),l.attack240,l.reload248,
             l.weapon120,double(l.sinceFireGameS),double(l.chamber),double(l.ammo),l.bit3Seen?"true":"false");out+=b;}
-    std::snprintf(b,sizeof b,"\"sa\":{\"state\":\"%s\",\"cocks\":%llu,\"thumbCocks\":%llu,\"shots\":%llu,\"downPresses\":%llu,\"refused\":%llu,\"dry\":%llu,\"autoCockDual\":%llu,"
-        "\"drawCocked\":%s,\"thumbCock\":%s,\"dryTriggers\":%llu,\"fanShots\":%llu,\"cockedShots\":%llu,\"fanDry\":%llu},",saName(saStateWord.load()),u(ctr.saCocks),u(ctr.saThumbCocks),
-        u(ctr.saShots),u(ctr.saDownPresses),u(ctr.saRefused),u(ctr.saDry),u(ctr.saAutoCockDual),config.drawCocked?"true":"false",config.thumbCock?"true":"false",
+    std::snprintf(b,sizeof b,"\"sa\":{\"state\":\"%s\",\"cocks\":%llu,\"thumbCocks\":%llu,\"shots\":%llu,\"downPresses\":%llu,\"refused\":%llu,\"dry\":%llu,\"autoCockDual\":%llu,\"transferKept\":%llu,"
+        "\"drawCocked\":%s,\"thumbCock\":%s,\"thumbRest\":%s,\"dryTriggers\":%llu,\"fanShots\":%llu,\"cockedShots\":%llu,\"fanDry\":%llu},",saName(saStateWord.load()),u(ctr.saCocks),u(ctr.saThumbCocks),
+        u(ctr.saShots),u(ctr.saDownPresses),u(ctr.saRefused),u(ctr.saDry),u(ctr.saAutoCockDual),u(ctr.saTransferKept),config.drawCocked?"true":"false",config.thumbCock?"true":"false",config.thumbRest?"true":"false",
         u(ctr.dryTriggers),u(ctr.fanShots),u(ctr.cockedShots),u(ctr.fanDry));out+=b;
     std::snprintf(b,sizeof b,"\"drag\":{\"enabled\":%s,\"travelCm\":%.1f,\"maxDeg\":%.0f,\"sign\":%.0f,\"returnMs\":%.0f,\"rearmCm\":%.1f,\"absShare\":%.2f,\"tickMm\":%.1f,"
         "\"starts\":%llu,\"cocks\":%llu,\"strokes\":%llu,\"waits\":%llu,\"waitFired\":%llu,\"rejected\":%llu,\"returns\":%llu,\"ticks\":%llu,\"maxK\":%.3f,\"k\":%.3f,"

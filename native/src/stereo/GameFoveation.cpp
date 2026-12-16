@@ -68,6 +68,7 @@ LevelViews currentViews{};
 enum class LevelSource : unsigned {Menu,Property,Auto,Sweep};
 const char* levelSourceName(unsigned s) noexcept {return s==1?"PROPERTY":s==2?"AUTO":s==3?"SWEEP":"MENU";}
 unsigned pending{},pendingSource{};                        // render thread only
+std::atomic<std::uint64_t> lastTurnNs{},turnNotes{},turnBoostFrames{};std::atomic<bool> turnBoostOn{true};
 std::atomic<unsigned> appliedSource{},menuFrameRate{};std::atomic<int> autoFloor{1},nextLevel{-1};std::atomic<bool> autoActive{};
 std::array<std::atomic<std::uint64_t>,levelCount> levelFrames{};std::atomic<std::uint64_t> sweepFrames{};
 std::mutex dynamicMutex;                                    // controller/params/lastSerial: render thread + report
@@ -136,7 +137,12 @@ unsigned decideLevel(bool advance) noexcept {
     const unsigned menu=unsigned(std::max(0,menuLevel.load(std::memory_order_relaxed)));
     if(menu==menuAuto){pendingSource=unsigned(LevelSource::Auto);return autoDecide(advance);}
     pendingSource=unsigned(LevelSource::Menu);autoActive.store(false,std::memory_order_relaxed);
-    return std::min(menu,levelCount-1);
+    const unsigned level=std::min(menu,levelCount-1);
+    if(level>=1&&level+1<levelCount&&turnBoostOn.load(std::memory_order_relaxed)){
+        const auto last=lastTurnNs.load(std::memory_order_relaxed);
+        if(last&&steadyNs()-last<300'000'000ull){turnBoostFrames.fetch_add(1,std::memory_order_relaxed);return level+1;}
+    }
+    return level;
 }
 
 // ---------------------------------------------------------------- density images (stateMutex held)
@@ -232,6 +238,7 @@ DensityImage* levelImage(unsigned level,VkExtent2D eye,int centerKey) noexcept {
 
 // ================================================================= public
 foveation::Registry& foveationRegistry() noexcept {return registry;}
+void gameFoveationNoteTurn() noexcept {lastTurnNs.store(steadyNs(),std::memory_order_relaxed);turnNotes.fetch_add(1,std::memory_order_relaxed);}
 int gameFoveationNextLevel() noexcept {
     return Api(activeApi.load(std::memory_order_acquire))==Api::None?-1:nextLevel.load(std::memory_order_relaxed);
 }
@@ -422,6 +429,7 @@ void gameFoveationFrame(const EngineEyeTargets& targets,const StereoCameraPlan& 
             if((frameTick&31)==0){
                 const int p=propertyDigit("debug.rdrvr.foveation",-1);propertyLevel.store(p>=0&&p<int(levelCount)?p:-1,std::memory_order_relaxed);
                 runtime::foveationLevelProperty.store(propertyLevel.load(std::memory_order_relaxed),std::memory_order_relaxed);
+                turnBoostOn.store(propertyDigit("debug.rdrvr.foveation.turnboost",1)!=0,std::memory_order_relaxed);
                 const int f=propertyDigit("debug.rdrvr.foveation.autofloor",1);autoFloor.store(f>=0&&f<int(levelCount)?f:1,std::memory_order_relaxed);
                 loadAllowed.store(propertyDigit("debug.rdrvr.foveation.fdmload",0)==1,std::memory_order_relaxed);
                 registry.setAllowLoad(loadAllowed.load(std::memory_order_relaxed));
@@ -513,6 +521,7 @@ std::string gameFoveationReport() {
      <<",\"levelFrames\":["<<levelFrames[0].load()<<","<<levelFrames[1].load()<<","<<levelFrames[2].load()<<","<<levelFrames[3].load()<<","<<levelFrames[4].load()<<"]"
      <<",\"propertyLevel\":"<<propertyLevel.load()<<",\"levelChanges\":"<<levelChanges.load()<<",\"fdmLoadAllowed\":"<<(loadAllowed.load()?"true":"false")
      <<",\"fdmUltraIsHigh\":"<<(api==Api::Fdm?"true":"false")
+     <<",\"turnBoost\":{\"on\":"<<(turnBoostOn.load()?"true":"false")<<",\"turns\":"<<turnNotes.load()<<",\"frames\":"<<turnBoostFrames.load()<<'}'
      <<",\"sweep\":{\"active\":"<<(stereo::testMode.load(std::memory_order_relaxed)==stereo::testModeFoveationSweep?"true":"false")<<",\"window\":"<<SweepPlan::window
      <<",\"frames\":"<<sweepFrames.load()<<",\"windows\":"<<sweepFrames.load()/SweepPlan::window<<"}"
      <<",\"dynamic\":{\"active\":"<<(dynActive?"true":"false")<<",\"status\":\""<<(dynActive&&!dynSerial?"NO_GPU_DATA":dyn.status)<<"\",\"entries\":"<<dynEntries

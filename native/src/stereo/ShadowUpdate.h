@@ -232,12 +232,12 @@ inline constexpr std::uintptr_t cullList11CodeOffset=0x2a6ec54; // GetThreshold 
 inline constexpr std::array<unsigned char,8> cullList11CodeFingerprint{9,29,0,208,41,245,70,249};
 inline constexpr std::uintptr_t cullList10CodeOffset=0x2a6ecac; // GetThreshold list 10: adrp x9; ldr x9,[x9,#0xe08] (GOT CS2); ldr s1,[x9]
 inline constexpr std::array<unsigned char,12> cullList10CodeFingerprint{9,29,0,208,41,5,71,249,33,1,64,189};
-inline constexpr unsigned cascadeCullLevels=3;
-inline const char* cascadeCullName(unsigned l) noexcept {return l==1?"x2":l==2?"x4":"NATIVE";}
-inline constexpr float cascadeCullScale(unsigned l) noexcept {return l==1?2.f:l==2?4.f:1.f;}
-// Value the level writes into CS2 (i 0) / CS3 (i 1): native x {1,2,4} (exact: power-of-two scale).
+inline constexpr unsigned cascadeCullLevels=4;
+inline const char* cascadeCullName(unsigned l) noexcept {return l==3?"BALANCED":l==1?"x2":l==2?"x4":"NATIVE";}
+inline constexpr float cascadeCullScale(unsigned l,unsigned index=0) noexcept {return l==3?(index?2.f:1.5f):l==1?2.f:l==2?4.f:1.f;}
+// Value the level writes into CS2 (i 0) / CS3 (i 1): BALANCED keeps CS3 at x2 and relaxes only CS2.
 inline constexpr std::uint32_t cascadeCullBits(unsigned i,unsigned level) noexcept {
-    return std::bit_cast<std::uint32_t>(std::bit_cast<float>(cascadeCullNativeBits[i&1u])*cascadeCullScale(level));
+    return std::bit_cast<std::uint32_t>(std::bit_cast<float>(cascadeCullNativeBits[i&1u])*cascadeCullScale(level,i&1u));
 }
 struct CullState {
     std::array<std::uintptr_t,2> address{};             // absolute CS2/CS3 addresses (written before ready)
@@ -274,7 +274,7 @@ struct Stats {
     std::atomic<std::uint64_t> receiverOffScene{};    // scene serial in which the receiver was last suppressed (SUN SHADOWS OFF)
     std::atomic<float> lastTranslationM{-1.f},lastRotationDeg{-1.f},lastSunDeg{-1.f};
     ReceiverStats receiver;
-    std::atomic<unsigned> cullLevel{};                // CASCADE CULL request (0..2), stored by TraceEntry
+    std::atomic<unsigned> cullLevel{};                // CASCADE CULL request (0..3), stored by TraceEntry
     std::array<std::array<TileStats,4>,cascadeCullLevels> tiles{}; // Per-tile stats [cull level in force][tile]
     std::atomic<std::uint64_t> probedRenders{},setupRenders{},setupUsSum{},preTileCasters{};
 };

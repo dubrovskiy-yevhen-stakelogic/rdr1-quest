@@ -59,6 +59,7 @@
 static_assert(rdrvr::runtime::GraphicsSettings::s02MaskBits==rdrvr::engine::s02::userMask,"cfg s02Mask clamp matches the lever mask");
 #include "EngineColorRestart.h"  // COLOUR RESTARTS OFF (configured here, scoped in StereoReplay.cpp)
 #include "EyeCull.h"             // EYE CULL A: per-eye count of MAIN objects, skip outside both eyes, bodyDraw
+#include "CharacterReceiver.h"
 #include "CategoryAblation.h"    // GEOMETRY COST PROFILER (debug.rdrvr.ablate): draw categories suppressed in turn, report graphics.ablation
 #include "CreatureLod.h"         // CREATURE LOD (debug.rdrvr.lod.creature): NPC / horse authored LODs by distance, report graphics.creatureLod
 #include "ClothUpdateGate.h"     // CLOTH GATE / RING (debug.rdrvr.cloth.update / .radius / .ring): duplicated horse tail levers, report graphics.clothGate / clothRing
@@ -374,6 +375,7 @@ inline std::string report() {
 namespace rdrvr::engine {
 #if defined(RDRVR_HEAD_CAMERA)&&defined(RDRVR_NATIVE_MENUS)
 void gameConfigureHudScreenViewport(std::uintptr_t) noexcept;std::string gameHudScreenViewportReport();
+void gameConfigureHudFlash(std::uintptr_t,bool) noexcept;
 std::string gameEyeWaterReport();
 void gameConfigureSubtitles(std::uintptr_t,void (*)(void*,bool)) noexcept;std::string gameSubtitlesReport();
 void gameConfigureWaterQuery(std::uintptr_t) noexcept;
@@ -499,6 +501,17 @@ void lowFreqTwins(VkDevice d,VkPipelineCache cache,std::uint32_t n,const VkGraph
 #endif
 VKAPI_ATTR VkResult VKAPI_CALL rateCreatePipelines(VkDevice d,VkPipelineCache cache,std::uint32_t n,const VkGraphicsPipelineCreateInfo* c,const VkAllocationCallbacks* a,VkPipeline* out){
 #ifdef RDRVR_HEAD_CAMERA
+    characterreceiver::Batch receiverBatch;
+    static const bool keepReceiver=[]{
+        char value[PROP_VALUE_MAX]{};
+        return __system_property_get("debug.rdrvr.keepCharShadow",value)==1&&value[0]=='1';
+    }();
+    static const float casterBias=[]{
+        char value[PROP_VALUE_MAX]{};
+        __system_property_get("debug.rdrvr.charBias",value);
+        return !std::strcmp(value,"0")?0.f:!std::strcmp(value,"half")?1024.f:2048.f;
+    }();
+    if(!keepReceiver)c=receiverBatch.prepare(c,n,casterBias);
     lowfreq::Batch lowFreq{};const bool lowFreqPlanned=lowfreq::plan(d,n,c,lowFreq,gameFragmentRateCapabilities); // lowfreq: twin size per classified pipeline (cold)
 #endif
     const auto r=gameFragmentRateBridge().createPipelines(actualRateCreatePipelines,d,cache,n,c,a,out);const int saved=errno;stereo::pipelinesCreated(n,c,out,r);
@@ -1311,6 +1324,36 @@ __attribute__((noinline)) void radarSetScissor(int x,int y,int w,int h){
         x=int(std::lround(float(x)*sx));y=int(std::lround(float(y)*sy));w=x1-x;h=y1-y;radarFixScissors.fetch_add(1,std::memory_order_relaxed);}
     originalRadarSetScissor(x,y,w,h);
 }
+// FLASH FIT: grcDevice::SetWindowFullRes (0x1ab8680) gives every Flash movie (fuiMovie::Draw: Ortho over sm_GlobalWidth x
+// sm_GlobalHeight pixels, SetCurrent(vp,1,0,1)) a viewport of sm_GlobalWidth x sm_GlobalHeight pixels (1374x720) at the target origin,
+// passed to d11::GfxContext_c::SetViewport (bl @0x1ab87d8) as d11::Viewport_s {x0, x1, y1, y0, minZ, maxZ} (VkContext_c::SetViewport:
+// x = [0], width = [4]-[0], y = [0xc], height = [8]-[0xc]). On a VR HUD target smaller than that in either axis the right / bottom of
+// the Flash layer (subtitles, prompts) falls outside the target. Inside a VR HUD interval, while the bound target is the HUD target
+// (grcDevice::sm_Width/Height = its extent), that call gets the rectangle scaled about the target origin by Source::flashScale
+// (hud::flashFit, uniform, < 1 only on such targets); every other caller and every other frame passes through unchanged.
+inline constexpr std::uintptr_t flashViewportOffset=0x188db00,flashViewportGotOffset=0x2e16068,flashViewportReturnOffset=0x1ab87dc;
+inline constexpr std::array<unsigned char,16> flashViewportFingerprint{
+#include "gamecode/TraceEntry_188db00_16_8d.inc"
+};
+inline constexpr std::array<unsigned char,4> flashViewportCall{14,139,69,148};
+using GfxSetViewportFn=void(*)(void*,const void*);GfxSetViewportFn originalGfxSetViewport{};
+std::atomic<std::uint64_t> flashFitScaled{},flashFitOtherTarget{};std::atomic<bool> flashFitHooked{};
+__attribute__((noinline)) void flashFitViewport(void* gfx,const void* viewport){
+    if(reinterpret_cast<std::uintptr_t>(__builtin_return_address(0))==engineBase+flashViewportReturnOffset&&viewport&&::rdrvr::vr::hud::active()){
+        const auto& src=::rdrvr::vr::hud::activeSource();
+        if(src.flashScale<1.f&&src.flashScale>.1f){
+            std::int32_t d[2]{};
+            if(readMemory(nullptr,engineBase+deviceWidthOffset,d,sizeof d)&&d[0]==std::int32_t(src.extent.width)&&d[1]==std::int32_t(src.extent.height)){
+                struct {std::int32_t edge[4];float depth[2];} scaled;static_assert(sizeof scaled==24);
+                std::memcpy(&scaled,viewport,sizeof scaled);
+                for(auto& e:scaled.edge)e=std::int32_t(std::lround(float(e)*src.flashScale));
+                flashFitScaled.fetch_add(1,std::memory_order_relaxed);originalGfxSetViewport(gfx,&scaled);return;
+            }
+            flashFitOtherTarget.fetch_add(1,std::memory_order_relaxed);
+        }
+    }
+    originalGfxSetViewport(gfx,viewport);
+}
 // The terrain tiles (CRadar::DrawRadarMap, bl @0x2a1ab78 inside DrawRadar) blend colour as
 // SRC=DESTALPHA,DST=ONE but also overwrite the destination ALPHA with their own (~0.5); stock
 // RenderFrame later forces alpha = 1 (PIX "ClearAlpha", which the VR HUD drops to keep coverage),
@@ -1469,6 +1512,10 @@ __attribute__((noinline)) float mapCalcRotation(const void* map){
     auto* heading=reinterpret_cast<float*>(hud+arrowHeadingOffset);
     if(std::isfinite(*heading))st.lastGame.store(*heading,std::memory_order_relaxed); st.lastHead.store(t,std::memory_order_relaxed); // finite only: the report JSON never prints nan
     *heading=t;st.substituted.fetch_add(1,std::memory_order_relaxed);return r;
+}
+std::string flashFitReport(){
+    return "{\"hooked\":"+std::string(flashFitHooked.load()?"true":"false")+",\"scaled\":"+std::to_string(flashFitScaled.load())+
+        ",\"otherTarget\":"+std::to_string(flashFitOtherTarget.load())+"}";
 }
 std::string radarFixReport(){
     return "{\"hooked\":"+std::string(radarFixHooked.load()?"true":"false")+",\"windows\":"+std::to_string(radarFixWindows.load())+",\"scissors\":"+
@@ -4024,6 +4071,17 @@ void arm(void* entry) {
                                     else if(!replacePointer(engineBase+grcEndGotOffset,reinterpret_cast<std::uintptr_t>(radarGrcEnd),engineBase+grcEndOffset))patchFault=true;}
                             }
                         }
+                        { // FLASH FIT: d11::GfxContext_c::SetViewport JUMP_SLOT, only grcDevice::SetWindowFullRes's call is changed
+                            Mapping fv{};
+                            if(mapping(engineBase+flashViewportOffset,16,fv)&&(fv.protection&PROT_EXEC)&&fingerprint(engineBase+flashViewportOffset,flashViewportFingerprint)&&
+                               fingerprint(engineBase+flashViewportReturnOffset-4,flashViewportCall)){
+                                originalGfxSetViewport=reinterpret_cast<GfxSetViewportFn>(engineBase+flashViewportOffset);
+                                if(replacePointer(engineBase+flashViewportGotOffset,engineBase+flashViewportOffset,reinterpret_cast<std::uintptr_t>(flashFitViewport)))flashFitHooked.store(true);
+                            }
+#if defined(RDRVR_HEAD_CAMERA)&&defined(RDRVR_NATIVE_MENUS)
+                            gameConfigureHudFlash(engineBase+deviceGlobalWidthOffset,flashFitHooked.load()); // sm_GlobalWidth, sm_GlobalHeight at +4
+#endif
+                        }
                         { // SUBTITLES: hudManager::SetSubtitlesEnabled + atSingleton<hudManager>::sm_Instance
                             constexpr std::array<unsigned char,16> fp{
 #include "gamecode/TraceEntry_29ed288_16_8d.inc"
@@ -4829,6 +4887,7 @@ std::string vrReport() {
         out+=",\"eyeWater\":"+gameEyeWaterReport();
         out+=",\"subtitles\":"+gameSubtitlesReport();
         out+=",\"radarFix\":"+radarFixReport();
+        out+=",\"flashFit\":"+flashFitReport();
         out+=",\"ptfxCull\":{\"hooked\":"+std::string(ptfxCullHooked.load()?"true":"false")+",\"swaps\":"+std::to_string(ptfxCullSwaps.load())+
              ",\"kept\":"+std::to_string(ptfxCullKept.load())+",\"dropped\":"+std::to_string(ptfxCullDropped.load())+"}";
         out+=",\"touchPftx\":{\"hooked\":"+std::string(touchHooked.load()?"true":"false")+",\"eyeViewports\":"+std::to_string(touchEyeViewports.load())+"}";

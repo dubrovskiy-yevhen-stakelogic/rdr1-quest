@@ -7,9 +7,9 @@
 > work at all yet. There is no guarantee that your Rockstar copy is the
 > supported build, so think twice before you buy the game for this mod.
 > If your build is not supported, share it with the developer on the Discord
-> server (https://discord.gg/rFUacmVfW) and support for it will be attempted.
+> server and support for it will be attempted.
 
-Version `0.3.0 alpha`. Source code and build tools for the Quest VR mod. See
+Version `0.3.1 alpha`. Source code and build tools for the Quest VR mod. See
 [CHANGELOG.md](CHANGELOG.md) for what changed and for the known issues.
 
 An unofficial VR mod for the Android version of Red Dead Redemption. It runs
@@ -55,8 +55,8 @@ the headset in a well-lit room.
 
 The installer identifies the engine variant by the SHA-256 of `librdr.so`,
 independently of the Rockstar/Netflix package name, and shows the variant and
-engine ID. Version 0.3.0 builds engine variant 1. Engine variant 2 has not been
-updated for 0.3.0 yet, so its build stops with a request to report it. An
+engine ID. Version 0.3.1 builds engine variant 1. Engine variant 2 has not been
+updated for 0.3.1 yet, so its build stops with a request to report it. An
 unknown variant is stopped with a request to report the ID to the author; the
 installer never applies another variant's hooks or replaces the game engine.
 
@@ -235,7 +235,7 @@ choose a different input, or add `-Rebuild` to force a fresh build.
 To report a bug, open the VR menu and press A on **SAVE LOG** right after the
 problem. It writes a report to `rdrvr/saved-logs` on the headset that survives a
 game restart; the 40 newest stay. Then run `COLLECT_REPORT.bat` and send the
-result to the developer on the Discord server: https://discord.gg/rFUacmVfW
+report to the developer via the [project page](https://github.com/dubrovskiy-yevhen-stakelogic/rdr1-quest).
 
 New rows in the VR menu and their defaults:
 

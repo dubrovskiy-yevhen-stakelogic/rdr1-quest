@@ -329,7 +329,7 @@ const char* GraphicsSettings::postFxName(unsigned v) noexcept {return v==1?"ON":
 const char* GraphicsSettings::textureFilterName(unsigned v) noexcept {return v==1?"8X":v==2?"4X":v==3?"2X":v==4?"OFF":"NATIVE";}
 const char* GraphicsSettings::mipBiasName(unsigned v) noexcept {return v==1?"0.25":v==2?"0.5":"0";}
 const char* GraphicsSettings::sharpenName(unsigned v) noexcept {return v==1?"NORMAL":v==2?"QUALITY":v==3?"AUTO":"OFF";}
-const char* GraphicsSettings::cascadeCullName(unsigned v) noexcept {return v==1?"X2":v==2?"X4":"NATIVE";}
+const char* GraphicsSettings::cascadeCullName(unsigned v) noexcept {return v==3?"BALANCED":v==1?"X2":v==2?"X4":"NATIVE";}
 const char* GraphicsSettings::xrQueuePriorityName(unsigned v) noexcept {return v==1?"PRIORITY":"NORMAL";}
 const char* GraphicsSettings::lampShadowsName(unsigned v) noexcept {
     return v==1?"1/2":v==2?"1/2 NO CASCADE":v==3?"1/3 NO CASC CULL X2":v==4?"1/3 CAP 2":v==5?"OFF":"NATIVE";}

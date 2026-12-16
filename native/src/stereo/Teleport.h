@@ -185,8 +185,21 @@ struct ViewController {
 inline ViewController viewController; // Main thread only (gameFrame)
 // One closed-loop step per frame on the main thread; measures only views rendered from a head sample taken after the
 // last turn (otherwise the in-flight frame would be read as "turn had no effect").
+// Bench spin (debug.rdrvr.teleport.spin "<deg/s>", signed, |rate| 10..360, empty / 0 = off): a constant camera turn every
+// main-thread frame through the same native setter as the smooth stick turn, so a headset lying still sweeps the view like a
+// player holding the stick. Reported in teleport.view.spin.
+inline std::atomic<float> spinRate{};inline std::atomic<std::uint64_t> spinFrames{},spinSkips{};
+inline void spinFrame(ViewTurnFn turn,std::uint64_t now) noexcept {
+    static std::uint64_t last{};const float rate=spinRate.load(std::memory_order_relaxed);
+    if(rate==0.f||viewController.active){last=0;return;}
+    const float dt=last&&now>last?std::fmin(float(double(now-last)*1e-9),.05f):0.f;last=now;if(dt<=0.f)return;
+    std::uint64_t turnNs{};
+    if(turn(rate*dt*0.017453292519943295f,turnNs)==1)spinFrames.fetch_add(1,std::memory_order_relaxed);
+    else spinSkips.fetch_add(1,std::memory_order_relaxed);
+}
 inline void viewFrame(std::uint64_t now) noexcept {
     const auto turn=viewTurn.load(std::memory_order_acquire);if(!turn)return;
+    spinFrame(turn,now);
     if(!viewValid.load(std::memory_order_acquire))return;
     const auto head=viewHeadNs.load(std::memory_order_relaxed);
     if(viewController.lastTurnNs&&head<=viewController.lastTurnNs&&now-viewController.lastTurnNs<1000000000ull){ // un-anchored plans: proceed after 1 s
@@ -365,6 +378,8 @@ inline void gameFrame(bool qualified) noexcept {
         if(now>=nextPoll){
             nextPoll=now+1'000'000'000ull;
             const auto tp=propertyValue("debug.rdrvr.teleport"),save=propertyValue("debug.rdrvr.teleport.save"),view=propertyValue("debug.rdrvr.teleport.view"),gfx=propertyValue("debug.rdrvr.gfx");
+            {const auto sp=propertyValue("debug.rdrvr.teleport.spin");char* end{};const double r=sp.empty()?0:std::strtod(sp.c_str(),&end);
+             spinRate.store(end&&!*end&&std::isfinite(r)&&std::fabs(r)>=10&&std::fabs(r)<=360?float(r):0.f,std::memory_order_relaxed);}
             if(!s.propertyBaseline){s.propertyBaseline=true;s.lastProperty=tp;s.lastSaveProperty=save;s.lastViewProperty=view;s.lastGfxProperty=gfx;}
             else{
                 if(view!=s.lastViewProperty){s.lastViewProperty=view; // Rotate the view only, "<yawDeg>[:tag]"
@@ -493,9 +508,9 @@ inline std::string report() {
         l.viewRequested?double(viewAfterYaw.load()):0.0,l.viewRequested?double(viewErrorDeg.load()):-1.0);out+=b;
     std::snprintf(b,sizeof b,"\"horizontalErrorM\":%.3f,\"ownsFlag\":%s,\"flagCleared\":%s,\"worldLoaded\":%s,\"engineFlow\":%s,\"loadPolls\":%u,\"loadWaitMs\":%.1f},",
         l.hError,l.ownsFlag?"true":"false",l.flagCleared?"true":"false",l.worldLoaded?"true":"false",l.engineFlow?"true":"false",l.loadPolls,ms(l.executeNs,l.loadedNs));out+=b;
-    std::snprintf(b,sizeof b,"\"view\":{\"available\":%s,\"state\":\"%s\",\"target\":%.2f,\"after\":%.2f,\"errorDeg\":%.2f,\"requests\":%u,\"done\":%u,\"failures\":%u,\"steps\":%u,\"signFlips\":%u,\"waits\":%u,\"declines\":%u,\"executor\":%s,\"property\":\"%s\"},\"pending\":%s,\"requests\":%u,\"done\":%u,\"failures\":%u,\"saves\":%u,\"saveFailures\":%u,\"property\":\"%s\",\"saveProperty\":\"%s\",",
+    std::snprintf(b,sizeof b,"\"view\":{\"available\":%s,\"state\":\"%s\",\"target\":%.2f,\"after\":%.2f,\"errorDeg\":%.2f,\"requests\":%u,\"done\":%u,\"failures\":%u,\"steps\":%u,\"signFlips\":%u,\"waits\":%u,\"declines\":%u,\"executor\":%s,\"property\":\"%s\",\"spin\":{\"rate\":%.1f,\"frames\":%llu,\"skips\":%llu}},\"pending\":%s,\"requests\":%u,\"done\":%u,\"failures\":%u,\"saves\":%u,\"saveFailures\":%u,\"property\":\"%s\",\"saveProperty\":\"%s\",",
         viewAvailable.load()?"true":"false",viewState.load(),double(viewRequestYaw.load()),double(viewAfterYaw.load()),double(viewErrorDeg.load()),
-        viewRequests.load(),viewDone.load(),viewFailures.load(),viewSteps.load(),viewSignFlips.load(),viewWaits.load(),viewDeclines.load(),viewTurn.load()?"true":"false",jsonSafe(s.lastViewProperty).c_str(),
+        viewRequests.load(),viewDone.load(),viewFailures.load(),viewSteps.load(),viewSignFlips.load(),viewWaits.load(),viewDeclines.load(),viewTurn.load()?"true":"false",jsonSafe(s.lastViewProperty).c_str(),double(spinRate.load()),static_cast<unsigned long long>(spinFrames.load()),static_cast<unsigned long long>(spinSkips.load()),
         s.hasPending?"true":"false",requests.load(),done.load(),failures.load(),saves.load(),saveFailures.load(),jsonSafe(s.lastProperty).c_str(),jsonSafe(s.lastSaveProperty).c_str());out+=b;
     std::snprintf(b,sizeof b,"\"gfxProperty\":{\"value\":\"%s\",\"applies\":%u,\"applied\":%u,\"rejected\":%u,\"last\":\"%s\"}}",jsonSafe(s.lastGfxProperty).c_str(),
         gfxprop::applies.load(),gfxprop::appliedPairs.load(),gfxprop::rejectedPairs.load(),jsonSafe(s.lastGfxResult).c_str());out+=b;

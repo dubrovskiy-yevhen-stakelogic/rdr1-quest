@@ -53,6 +53,10 @@ std::string gameFoveationReport();
 // [render thread, frame end]: the level the NEXT world frame will record with (decided in gameFoveationFrame,
 // applied one frame later), for the byState signature; -1 = no foveation API active or no world frame yet.
 int gameFoveationNextLevel() noexcept;
+// TURN BOOST: a stick / bench camera turn was applied now (any thread). While the menu level is LOW..HIGH and a turn was
+// applied within the last 300 ms, the eye passes use one level more (debug.rdrvr.foveation.turnboost 0 = off): the view
+// sweeps new geometry into the frame during a turn, and the periphery is in motion.
+void gameFoveationNoteTurn() noexcept;
 // True when that level was chosen by FOVEATION AUTO (signature suffix "a").
 bool gameFoveationAutoActive() noexcept;
 }
