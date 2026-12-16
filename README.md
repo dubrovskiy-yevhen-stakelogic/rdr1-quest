@@ -1,5 +1,10 @@
 # Red Dead Redemption VR for Quest
 
+> **Red Dead Redemption VR for Quest is a free, non-commercial mod by Yevhen Dubrovskyi.**
+> Forks and modified versions must credit the original author and link to
+> https://github.com/dubrovskiy-yevhen-stakelogic/rdr1-quest, and must not be sold, paywalled or used to collect
+> donations. See [License](#license).
+
 > **Warning: check your game build before you buy.**
 > Red Dead Redemption for Android exists in more builds than the Rockstar and
 > Netflix editions, and the exact number of builds is not known. The mod
@@ -315,6 +320,19 @@ See also the known issues in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-See [LICENSE](LICENSE), [NOTICE.md](NOTICE.md), and the licenses alongside
-third-party files. Game APKs, game code and assets, and signing keys are
-provided locally and are not included in this source kit.
+Copyright (c) 2026 Yevhen Dubrovskyi. Red Dead Redemption VR for Quest is distributed under the
+[Red Dead Redemption VR for Quest Non-Commercial License](LICENSE). In short:
+
+- You may use, modify and share it, and your own versions of it, for free.
+- Every copy, fork, modified version, post, video or community page that
+  shares or promotes it must credit **Yevhen Dubrovskyi** and link to
+  https://github.com/dubrovskiy-yevhen-stakelogic/rdr1-quest.
+- No commercial use: no selling, no paid or early-access builds, no Patreon,
+  Boosty or similar tiers, and no donations collected for this mod or for any
+  version based on it.
+
+Commercial use requires written permission from the author.
+
+Third-party components keep their own licenses, see [NOTICE.md](NOTICE.md) and
+the licenses alongside third-party files. Game APKs, game code and assets, and
+signing keys are provided locally and are not included in this source kit.
